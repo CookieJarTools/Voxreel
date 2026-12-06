@@ -946,30 +946,45 @@ function dragHandle(download) {
     if (event.button !== 0) return;
     const row = grip.closest(".dl-entry");
     const list = row.parentNode;
+    const rows = [...list.querySelectorAll(".dl-entry[data-id]")];
+    if (rows.length < 2) return;
     event.preventDefault();
     grip.setPointerCapture(event.pointerId);
     draggingDownload = true;
+    // The rows stay where they are in the page while dragging and are only shifted by eye:
+    // the dragged one follows the pointer, the ones it passes slide out of its way.
+    const from = rows.indexOf(row);
+    const boxes = rows.map((entry) => entry.getBoundingClientRect());
+    const step = rows.length > 1 ? Math.abs(boxes[1].top - boxes[0].top) : boxes[0].height;
+    const [lowest, highest] = [boxes[0].top - boxes[from].top, boxes[rows.length - 1].top - boxes[from].top];
+    const startY = event.clientY;
+    let to = from;
     row.classList.add("dragging");
-    let last = event.clientY;
+    list.classList.add("reordering");
     const move = (moved) => {
-      const down = moved.clientY > last;
-      last = moved.clientY;
-      const other = down ? row.nextElementSibling : row.previousElementSibling;
-      if (!other?.dataset.id) return;
-      const box = other.getBoundingClientRect();
-      const middle = box.top + box.height / 2;
-      if (down ? moved.clientY > middle : moved.clientY < middle) list.insertBefore(row, down ? other.nextSibling : other);
+      const shift = Math.min(highest + step / 2, Math.max(lowest - step / 2, moved.clientY - startY));
+      row.style.transform = `translateY(${shift}px)`;
+      const centre = boxes[from].top + boxes[from].height / 2 + shift;
+      to = rows.filter((entry, index) => index !== from && boxes[index].top + boxes[index].height / 2 < centre).length;
+      rows.forEach((entry, index) => {
+        if (index === from) return;
+        const passed = from < to ? index > from && index <= to : index < from && index >= to;
+        entry.style.transform = passed ? `translateY(${from < to ? -step : step}px)` : "";
+      });
     };
     const drop = () => {
-      grip.removeEventListener("pointermove", move);
-      grip.removeEventListener("pointerup", drop);
-      grip.removeEventListener("pointercancel", drop);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", drop);
+      window.removeEventListener("pointercancel", drop);
+      list.classList.remove("reordering");
       row.classList.remove("dragging");
+      for (const entry of rows) entry.style.transform = "";
+      if (to !== from) list.insertBefore(row, from < to ? rows[to].nextSibling : rows[to]);
       save(list, row);
     };
-    grip.addEventListener("pointermove", move);
-    grip.addEventListener("pointerup", drop);
-    grip.addEventListener("pointercancel", drop);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", drop);
+    window.addEventListener("pointercancel", drop);
   });
   grip.addEventListener("keydown", (event) => {
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
