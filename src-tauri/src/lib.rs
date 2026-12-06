@@ -614,7 +614,12 @@ async fn discover(app: AppHandle) -> Result<Vec<DiscoverRow>, String> {
                     })
                 })
                 .collect();
-            let mut rows = Vec::new();
+            let titles = with_db(&state, db::titles)?;
+            let mut rows = vec![DiscoverRow {
+                heading: "New series".to_string(),
+                kind: "show",
+                items: new_series(&key, &titles).await.into_iter().map(|found| DiscoverItem { key: format!("tmdb:{}:{}", found.kind, found.tmdb_id), found }).collect(),
+            }];
             for task in tasks {
                 rows.push(task.await.map_err(text)?);
             }
@@ -849,6 +854,56 @@ async fn aired_for_taste(key: &str, anime: bool, taste: &Taste, owned: &std::col
     scored.into_iter().take(NEW_EPISODES_SHOWN).map(|(_, found)| found).collect()
 }
 
+/// A series counts as new for this long after its first episode.
+const NEW_SERIES_DAYS: i64 = 60;
+/// A brand-new series has few ratings yet, so the bar is lower than for the weekly rows.
+const NEW_SERIES_VOTES: i64 = 10;
+const NEW_SERIES_RATING: f64 = 6.0;
+
+/// Series that started in the last couple of months, best fit for this library first.
+async fn new_series(key: &str, titles: &[db::Title]) -> Vec<tmdb::Found> {
+    let tasks: Vec<_> = (1..=3)
+        .map(|page| {
+            let key = key.to_string();
+            let query = vec![
+                ("first_air_date.gte", day(NEW_SERIES_DAYS)),
+                ("first_air_date.lte", day(0)),
+                ("sort_by", "popularity.desc".to_string()),
+                ("without_genres", "10763,10767,10764,10766".to_string()),
+                ("page", page.to_string()),
+            ];
+            tauri::async_runtime::spawn(async move { tmdb::listing_detailed(&reqwest::Client::new(), &key, "show", "/discover/tv", &query).await.unwrap_or_default() })
+        })
+        .collect();
+    let mut listed = Vec::new();
+    for task in tasks {
+        listed.extend(task.await.unwrap_or_default());
+    }
+    let (usual, anime) = (Taste::of(titles, false), Taste::of(titles, true));
+    let total = listed.len().max(1) as f64;
+    let mut seen = std::collections::HashSet::new();
+    let mut scored: Vec<(f64, tmdb::Found)> = listed
+        .into_iter()
+        .enumerate()
+        .filter(|(_, listed)| seen.insert(listed.found.tmdb_id))
+        .filter_map(|(place, listed)| {
+            let taste = if listed.found.anime { &anime } else { &usual };
+            let childish = listed.genres.contains(&KIDS);
+            let cartoon = !listed.found.anime && listed.genres.contains(&ANIMATION) && !usual.weights.contains_key(&ANIMATION);
+            // Something from abroad should have found an audience before it is offered.
+            let known_enough = listed.votes >= if listed.language == "en" || listed.found.anime { NEW_SERIES_VOTES } else { VOTES_NEEDED };
+            if childish || cartoon || !known_enough || listed.found.rating < NEW_SERIES_RATING {
+                return None;
+            }
+            // Fit matters most; then how well it is rated, then how much it is being watched.
+            let score = taste.fit(&listed.genres, listed.found.anime) * 2.0 + (listed.found.rating - 7.0) * 0.3 + (1.0 - place as f64 / total);
+            Some((score, listed.found))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.into_iter().take(NEW_EPISODES_SHOWN).map(|(_, found)| found).collect()
+}
+
 #[tauri::command]
 fn hide_title(state: State<AppState>, kind: String, tmdb_id: i64, name: String, hide: bool) -> Result<(), String> {
     with_db(&state, |conn| db::set_hidden(conn, &kind, tmdb_id, &name, hide))?;
@@ -924,7 +979,9 @@ async fn all_new_releases(app: AppHandle) -> Result<Vec<ReleaseRow>, String> {
             tauri::async_runtime::spawn(async move {
                 let found = if fetch_kind == "show" {
                     let titles = with_db(&app.state::<AppState>(), db::titles).unwrap_or_default();
-                    let owned = titles.iter().filter(|title| title.kind == "show").filter_map(|title| title.tmdb_id).collect();
+                    // The viewer's own: in the library, or followed for automatic downloads.
+                    let followed = with_db(&app.state::<AppState>(), db::wanted).unwrap_or_default();
+                    let owned = titles.iter().filter(|title| title.kind == "show").filter_map(|title| title.tmdb_id).chain(followed.iter().filter(|wanted| wanted.kind == "show").map(|wanted| wanted.tmdb_id)).collect();
                     let anime = kind == "anime";
                     aired_for_taste(&key, anime, &Taste::of(&titles, anime), &owned).await
                 } else {
