@@ -417,7 +417,7 @@ fn home(app: &AppHandle, titles: &[db::Title]) -> Vec<u8> {
     let body = [
         shelf("Continue watching", None, unfinished),
         shelf("Recently added", None, recent.iter().take(12).map(|title| card(title)).collect()),
-        shelf("Want to watch", None, cards(&|title| title.favourite)),
+        shelf("Want to watch", None, cards(&|title| title.favourite) + &crate::remote_online::wanted_cards(app)),
         shelf("Films", Some("/films"), cards(&|title| title.kind == "movie")),
         shelf("Shows", Some("/shows"), cards(&|title| title.kind == "show")),
         shelf("Anime", Some("/anime"), cards(&|title| title.anime)),

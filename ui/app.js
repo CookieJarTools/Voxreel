@@ -958,11 +958,17 @@ function dragHandle(download) {
     const step = rows.length > 1 ? Math.abs(boxes[1].top - boxes[0].top) : boxes[0].height;
     const [lowest, highest] = [boxes[0].top - boxes[from].top, boxes[rows.length - 1].top - boxes[from].top];
     const startY = event.clientY;
+    // The page can scroll under a held row (wheel, or the pointer near an edge); the row stays with the pointer.
+    const screen = $("screen");
+    const startScroll = screen.scrollTop;
+    let pointerY = startY;
+    let edging = 0;
     let to = from;
     row.classList.add("dragging");
     list.classList.add("reordering");
     const move = (moved) => {
-      const shift = Math.min(highest + step / 2, Math.max(lowest - step / 2, moved.clientY - startY));
+      if (moved?.clientY != null) pointerY = moved.clientY;
+      const shift = Math.min(highest + step / 2, Math.max(lowest - step / 2, pointerY - startY + screen.scrollTop - startScroll));
       row.style.transform = `translateY(${shift}px)`;
       const centre = boxes[from].top + boxes[from].height / 2 + shift;
       to = rows.filter((entry, index) => index !== from && boxes[index].top + boxes[index].height / 2 < centre).length;
@@ -972,7 +978,19 @@ function dragHandle(download) {
         entry.style.transform = passed ? `translateY(${from < to ? -step : step}px)` : "";
       });
     };
+    const EDGE = 70;
+    const creep = () => {
+      const view = screen.getBoundingClientRect();
+      const pull = pointerY < view.top + EDGE ? pointerY - (view.top + EDGE) : pointerY > view.bottom - EDGE ? pointerY - (view.bottom - EDGE) : 0;
+      if (pull) screen.scrollTop += Math.max(-18, Math.min(18, pull / 4));
+      edging = requestAnimationFrame(creep);
+    };
+    edging = requestAnimationFrame(creep);
+    const scrolled = () => move();
+    screen.addEventListener("scroll", scrolled, { passive: true });
     const drop = () => {
+      cancelAnimationFrame(edging);
+      screen.removeEventListener("scroll", scrolled);
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", drop);
       window.removeEventListener("pointercancel", drop);

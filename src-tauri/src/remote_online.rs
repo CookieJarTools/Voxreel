@@ -44,6 +44,28 @@ fn online_card(found: &tmdb::Found, sub: &str) -> String {
     )
 }
 
+/// Poster cards for the want-to-watch titles the library does not hold, each
+/// opening its page of sources.
+pub(crate) fn wanted_cards(app: &AppHandle) -> String {
+    let listed = with_db(app, db::watchlist).unwrap_or_default();
+    listed
+        .iter()
+        .filter_map(|found| serde_json::from_str::<serde_json::Value>(found).ok())
+        .filter_map(|found| {
+            let (kind, id, name) = (found["kind"].as_str()?, found["tmdb_id"].as_i64()?, found["name"].as_str()?);
+            let year = found["year"].as_i64().map(|year| year.to_string()).unwrap_or_default();
+            Some(format!(
+                "<a class=\"card\" href=\"/d/{}/{id}?n={}\">{}<span class=\"name\">{}</span><span class=\"sub\">{}</span></a>",
+                if kind == "show" { "show" } else { "movie" },
+                encode(name),
+                art(found["poster"].as_str(), name, None),
+                escape(name),
+                escape(&[year.as_str(), "not downloaded"].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" · "))
+            ))
+        })
+        .collect()
+}
+
 pub async fn discover(app: &AppHandle) -> Reply {
     let fresh = crate::new_releases(app.clone()).await.unwrap_or_default();
     let charts = crate::discover(app.clone()).await.unwrap_or_default();
