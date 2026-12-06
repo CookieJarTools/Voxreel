@@ -35,6 +35,8 @@ struct Running {
     /// The latest piece the phone asked for.
     asked: u32,
     held: bool,
+    /// The picture-based subtitle track drawn onto the video, if any.
+    burn: Option<u32>,
 }
 
 impl Drop for Running {
@@ -67,18 +69,19 @@ pub fn length(path: &str, known: f64) -> Option<f64> {
 }
 
 /// The list of every piece, which is all the phone needs to start and to seek.
-pub fn playlist(seconds: f64) -> String {
+pub fn playlist(seconds: f64, burn: Option<u32>) -> String {
+    let mark = burn.map(|track| format!("?b={track}")).unwrap_or_default();
     let pieces = (seconds / f64::from(PIECE)).ceil().max(1.0) as u32;
     let mut text = format!("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{PIECE}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n");
     for piece in 0..pieces {
         let long = (seconds - f64::from(piece * PIECE)).min(f64::from(PIECE)).max(0.1);
-        text.push_str(&format!("#EXTINF:{long:.3},\n{piece}.ts\n"));
+        text.push_str(&format!("#EXTINF:{long:.3},\n{piece}.ts{mark}\n"));
     }
     text.push_str("#EXT-X-ENDLIST\n");
     text
 }
 
-fn start(data_dir: &Path, id: i64, path: &str, first: u32) -> std::io::Result<Running> {
+fn start(data_dir: &Path, id: i64, path: &str, first: u32, burn: Option<u32>) -> std::io::Result<Running> {
     let folder = data_dir.join("phone-stream").join(format!("{id}-{first}"));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder)?;
@@ -86,10 +89,14 @@ fn start(data_dir: &Path, id: i64, path: &str, first: u32) -> std::io::Result<Ru
     let mut command = Command::new("ffmpeg");
     command
         .args(["-nostdin", "-loglevel", "error", "-ss", &from.to_string(), "-i", path])
-        .args(["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"])
+        .args(["-sn", "-dn"])
         // 720p H.264 with stereo AAC plays on every phone and converts faster than real time.
         .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-profile:v", "high", "-level", "4.1"])
-        .args(["-vf", "scale=-2:'min(720,ih)',format=yuv420p"])
+        .args(match burn {
+            // Picture subtitles cannot be sent as text, so they are drawn onto the video.
+            Some(track) => vec!["-filter_complex".to_string(), format!("[0:v:0][0:s:{track}]overlay,scale=-2:'min(720,ih)',format=yuv420p[v]"), "-map".into(), "[v]".into(), "-map".into(), "0:a:0?".into()],
+            None => vec!["-map".to_string(), "0:v:0".into(), "-map".into(), "0:a:0?".into(), "-vf".into(), "scale=-2:'min(720,ih)',format=yuv420p".into()],
+        })
         // A picture boundary exactly every piece, so pieces from separate runs line up.
         // (The encoder's clock counts from where this run started, whatever the film's own time.)
         .args(["-force_key_frames", &format!("expr:gte(t,n_forced*{PIECE})")])
@@ -111,7 +118,7 @@ fn start(data_dir: &Path, id: i64, path: &str, first: u32) -> std::io::Result<Ru
             Ok(())
         });
     }
-    Ok(Running { child: command.spawn()?, folder, first, used: Instant::now(), asked: first, held: false })
+    Ok(Running { child: command.spawn()?, folder, first, used: Instant::now(), asked: first, held: false, burn })
 }
 
 fn newest(folder: &Path, first: u32) -> Option<u32> {
@@ -124,11 +131,11 @@ enum Look {
     Gone,
 }
 
-fn look(data_dir: &Path, id: i64, path: &str, piece: u32) -> Look {
+fn look(data_dir: &Path, id: i64, path: &str, piece: u32, burn: Option<u32>) -> Look {
     let Ok(mut guard) = RUNNING.lock() else { return Look::Gone };
     let running = guard.get_or_insert_with(HashMap::new);
     running.retain(|other, run| *other == id || run.used.elapsed() < IDLE_LIMIT);
-    if let Some(run) = running.get_mut(&id) {
+    if let Some(run) = running.get_mut(&id).filter(|run| run.burn == burn) {
         run.used = Instant::now();
         run.asked = piece;
         pace(run);
@@ -154,7 +161,7 @@ fn look(data_dir: &Path, id: i64, path: &str, piece: u32) -> Look {
         }
     }
     running.remove(&id);
-    match start(data_dir, id, path, piece) {
+    match start(data_dir, id, path, piece, burn) {
         Ok(run) => {
             running.insert(id, run);
             Look::Wait
@@ -164,10 +171,10 @@ fn look(data_dir: &Path, id: i64, path: &str, piece: u32) -> Look {
 }
 
 /// The file holding one piece, converting it first if need be.
-pub async fn piece(data_dir: &Path, id: i64, path: &str, piece: u32) -> Option<PathBuf> {
+pub async fn piece(data_dir: &Path, id: i64, path: &str, piece: u32, burn: Option<u32>) -> Option<PathBuf> {
     let began = Instant::now();
     while began.elapsed() < WAIT_LIMIT {
-        match look(data_dir, id, path, piece) {
+        match look(data_dir, id, path, piece, burn) {
             Look::Ready(file) => return Some(file),
             Look::Gone => return None,
             Look::Wait => tokio::time::sleep(Duration::from_millis(150)).await,
@@ -199,13 +206,117 @@ pub fn tend() {
     }
 }
 
+/// A subtitle the phone can be offered for a file.
+pub struct Subtitle {
+    /// "s3" for the file's own fourth subtitle track, "x0" for the first subtitle file beside it.
+    pub key: String,
+    pub label: String,
+    pub language: String,
+    /// Made of pictures, not text: it can only be drawn onto the video.
+    pub picture: bool,
+}
+
+fn language_name(code: &str) -> &str {
+    match code {
+        "eng" | "en" => "English",
+        "jpn" | "ja" => "Japanese",
+        "spa" | "es" => "Spanish",
+        "fre" | "fra" | "fr" => "French",
+        "ger" | "deu" | "de" => "German",
+        "ita" | "it" => "Italian",
+        "por" | "pt" => "Portuguese",
+        "rus" | "ru" => "Russian",
+        "ara" | "ar" => "Arabic",
+        "chi" | "zho" | "zh" => "Chinese",
+        "kor" | "ko" => "Korean",
+        "pol" | "pl" => "Polish",
+        "dut" | "nld" | "nl" => "Dutch",
+        "hin" | "hi" => "Hindi",
+        "und" | "" => "Unknown language",
+        other => other,
+    }
+}
+
+const TEXT_FILES: [&str; 3] = ["srt", "ass", "vtt"];
+
+/// Subtitle files sitting beside the video, named after it ("Film.en.srt").
+fn beside(path: &str) -> Vec<PathBuf> {
+    let video = Path::new(path);
+    let (Some(folder), Some(stem)) = (video.parent(), video.file_stem().map(|stem| stem.to_string_lossy().to_string())) else { return Vec::new() };
+    let mut found: Vec<PathBuf> = std::fs::read_dir(folder)
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    found.retain(|file| {
+        let name = file.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+        let kind = file.extension().map(|kind| kind.to_string_lossy().to_lowercase()).unwrap_or_default();
+        name.starts_with(&stem) && TEXT_FILES.contains(&kind.as_str())
+    });
+    found.sort();
+    found
+}
+
+/// Every subtitle available for a file: its own tracks, then files beside it.
+pub fn subtitles(path: &str) -> Vec<Subtitle> {
+    let mut list = Vec::new();
+    let probe = Command::new("ffprobe").args(["-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_name:stream_tags=language,title", "-of", "json", path]).output();
+    let streams = probe.ok().and_then(|output| serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()).and_then(|found| found["streams"].as_array().cloned()).unwrap_or_default();
+    for (index, stream) in streams.iter().enumerate() {
+        let codec = stream["codec_name"].as_str().unwrap_or("");
+        let text = matches!(codec, "subrip" | "ass" | "ssa" | "webvtt" | "mov_text" | "text");
+        let picture = matches!(codec, "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle");
+        if !text && !picture {
+            continue;
+        }
+        let language = stream["tags"]["language"].as_str().unwrap_or("").to_string();
+        let title = stream["tags"]["title"].as_str().unwrap_or("");
+        let name = language_name(&language);
+        // A title that only repeats the release's name says nothing useful.
+        let label = if title.is_empty() || title.len() > 40 || title.eq_ignore_ascii_case(name) { name.to_string() } else if title.to_lowercase().contains(&name.to_lowercase()) { title.to_string() } else { format!("{name} · {title}") };
+        list.push(Subtitle { key: format!("s{index}"), label, language, picture });
+    }
+    let stem_length = Path::new(path).file_stem().map(|stem| stem.to_string_lossy().len()).unwrap_or(0);
+    for (index, file) in beside(path).iter().enumerate() {
+        // "Film.en.srt" -> "en"
+        let name = file.file_stem().map(|stem| stem.to_string_lossy().to_string()).unwrap_or_default();
+        let language = name.get(stem_length..).unwrap_or("").trim_matches('.').to_string();
+        list.push(Subtitle { key: format!("x{index}"), label: format!("{} · file", language_name(&language)), language, picture: false });
+    }
+    list
+}
+
+/// One subtitle as WebVTT text, which is what browsers show. Pulled out of the
+/// video (or converted from the file beside it) once, then kept.
+pub fn subtitle_text(data_dir: &Path, id: i64, path: &str, key: &str) -> Option<Vec<u8>> {
+    let size = std::fs::metadata(path).map(|data| data.len()).unwrap_or(0);
+    let folder = data_dir.join("phone-subtitles");
+    let kept = folder.join(format!("{id}-{size}-{key}.vtt"));
+    if let Ok(text) = std::fs::read(&kept) {
+        return Some(text);
+    }
+    let number = key.get(1..)?.parse::<usize>().ok()?;
+    let mut command = Command::new("ffmpeg");
+    command.args(["-nostdin", "-v", "error"]);
+    match key.get(..1)? {
+        "s" => command.args(["-i", path, "-map", &format!("0:s:{number}")]),
+        "x" => command.arg("-i").arg(beside(path).get(number)?),
+        _ => return None,
+    };
+    let output = command.args(["-f", "webvtt", "-"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    if !output.status.success() || !output.stdout.starts_with(b"WEBVTT") {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(&folder);
+    let _ = std::fs::write(&kept, &output.stdout);
+    Some(output.stdout)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn playlist_covers_the_whole_length() {
-        let text = playlist(14.0);
+        let text = playlist(14.0, None);
         assert_eq!(text.matches(".ts").count(), 3);
         assert!(text.contains("#EXTINF:2.000,\n2.ts"));
         assert!(text.ends_with("#EXT-X-ENDLIST\n"));

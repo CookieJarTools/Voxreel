@@ -282,6 +282,8 @@ video{display:block;width:calc(100% + 32px);margin:0 -16px 12px;max-height:75vh;
 .btn.small{min-height:44px;padding:0 14px;margin:0;font-size:14px;flex:none}.btn.quiet{background:#26262c;color:#f2f0eb}\
 .wide-bar{position:static;display:block;height:6px;border-radius:3px;overflow:hidden;margin:8px 0 6px}\
 .acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.acts form{margin:0}\
+.subs{display:flex;align-items:center;gap:10px;margin:4px 0 8px;font-size:14px;color:#b9b6ae}.subs select{flex:1;min-width:0;max-width:340px;height:44px;padding:0 10px;font:inherit;color:#f2f0eb;background:#16161b;border:1px solid #3a3a42;border-radius:10px}\
+video::cue{font-size:1.1em;background:rgba(0,0,0,.6)}\
 .pin label{align-self:center}.pin{flex-wrap:wrap;align-items:center;margin-bottom:8px}\
 @media(min-width:700px){body{padding-bottom:0}.tabs{position:static;border:0;background:none;padding:0;order:2;flex:none}.tabs a{flex:none;flex-direction:row;min-height:44px;padding:0 14px;font-size:15px;gap:8px}.tabs svg{display:none}.top{flex-wrap:wrap}.find{order:3;max-width:320px;margin-left:auto}main{padding:24px;max-width:1200px;margin:0 auto}.hero{margin:-24px -24px 20px;min-height:300px;padding:24px}.grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}.row .card{width:150px}.row .wide{width:280px}.row,.chips{margin-left:0;margin-right:0;padding-left:0;padding-right:0}video{width:100%;margin:0 0 12px}}\
 @media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}";
@@ -639,12 +641,36 @@ async fn serve(app: &AppHandle, mut stream: TcpStream) -> std::io::Result<()> {
             } else {
                 format!("<a class=\"back\" href=\"/v/{id}\">Play the converted stream instead</a>")
             };
+            let burn = request.query.get("b").and_then(|track| track.parse::<u32>().ok()).filter(|_| converted);
+            let probe_path = file.path.clone();
+            let found = if stream_out::available() { tauri::async_runtime::spawn_blocking(move || stream_out::subtitles(&probe_path)).await.unwrap_or_default() } else { Vec::new() };
+            // Text subtitles ride along as tracks the browser draws; picture ones
+            // need the video converted again with them drawn on, so they reload the page.
+            let tracks: String = found.iter().filter(|subtitle| !subtitle.picture).map(|subtitle| format!("<track kind=\"subtitles\" src=\"/u/{id}/{}.vtt\" srclang=\"{}\" label=\"{}\">", subtitle.key, escape(&subtitle.language), escape(&subtitle.label))).collect();
+            let choices: String = found
+                .iter()
+                .filter(|subtitle| converted || !subtitle.picture)
+                .map(|subtitle| {
+                    let number = subtitle.key.get(1..).unwrap_or("");
+                    let (value, label) = if subtitle.picture { (format!("b{number}"), format!("{} · drawn on the picture", subtitle.label)) } else { (subtitle.key.clone(), subtitle.label.clone()) };
+                    let chosen = if subtitle.picture && burn.map(|track| track.to_string()).as_deref() == Some(number) { " selected" } else { "" };
+                    format!("<option value=\"{value}\"{chosen}>{}</option>", escape(&label))
+                })
+                .collect();
+            let picker = if choices.is_empty() { String::new() } else { format!("<label class=\"subs\">Subtitles <select id=\"subs\"><option value=\"\">Off</option>{choices}</select></label>") };
+            let burned = burn.map(|track| format!("?b={track}")).unwrap_or_default();
             let body = format!(
-                "<video id=\"v\" controls playsinline preload=\"metadata\"></video><h1>{}</h1><p class=\"facts\">{which}</p><p class=\"note\" id=\"note\" role=\"status\"></p>{next}<a class=\"back\" href=\"/t/{}\">Back to {}</a><br>{other}\
+                "<video id=\"v\" controls playsinline preload=\"metadata\">{tracks}</video><h1>{}</h1><p class=\"facts\">{which}</p>{picker}<p class=\"note\" id=\"note\" role=\"status\"></p>{next}<a class=\"back\" href=\"/t/{}\">Back to {}</a><br>{other}\
                  <script>const v=document.getElementById('v'),note=document.getElementById('note'),start={:.1};let sent=0;\
                  const stream={converted}&&v.canPlayType('application/vnd.apple.mpegurl')!=='';\
                  if({converted}&&!stream)note.textContent='This browser cannot play the converted stream, so the original file is being tried. Chrome and Safari can play it.';\
-                 v.src=stream?'/h/{id}/index.m3u8':'/f/{id}';\
+                 v.src=stream?'/h/{id}/index.m3u8{burned}':'/f/{id}';\
+                 const subs=document.getElementById('subs'),keys=[...v.querySelectorAll('track')].map(t=>t.getAttribute('src').split('/').pop().replace('.vtt',''));\
+                 const show=k=>{{[...v.textTracks].forEach((t,i)=>{{t.mode=keys[i]===k?'showing':'disabled'}})}};\
+                 if(subs){{const kept=localStorage.getItem('subtitle');if(!subs.value&&kept){{const o=[...subs.options].find(o=>o.textContent===kept&&o.value[0]!=='b');if(o){{subs.value=o.value;show(o.value)}}}}\
+                 subs.addEventListener('change',()=>{{const k=subs.value;localStorage.setItem('subtitle',k?subs.selectedOptions[0].textContent:'');\
+                 if(k[0]==='b'||{}){{const go=()=>{{location.href='/v/{id}'+(k[0]==='b'?'?b='+k.slice(1):'')+(k&&k[0]!=='b'?'#'+k:'')}};if(isFinite(v.duration)&&v.currentTime>0)fetch('/p/{id}?t='+v.currentTime.toFixed(1)+'&d='+v.duration.toFixed(1)).then(go,go);else go()}}else show(k)}});\
+                 if(location.hash.length>1){{subs.value=location.hash.slice(1);show(subs.value)}}}}\
                  v.addEventListener('loadedmetadata',()=>{{if(start>5&&start<v.duration-30)v.currentTime=start}});\
                  v.addEventListener('timeupdate',()=>{{if(Math.abs(v.currentTime-sent)>15&&isFinite(v.duration)){{sent=v.currentTime;fetch('/p/{id}?t='+v.currentTime.toFixed(1)+'&d='+v.duration.toFixed(1))}}}});\
                  v.addEventListener('ended',()=>{{fetch('/p/{id}?t='+v.duration.toFixed(1)+'&d='+v.duration.toFixed(1));const n=document.getElementById('next');if(n)n.scrollIntoView()}});\
@@ -652,7 +678,8 @@ async fn serve(app: &AppHandle, mut stream: TcpStream) -> std::io::Result<()> {
                 escape(&name),
                 file.title_id,
                 escape(&name),
-                file.position
+                file.position,
+                burn.is_some()
             );
             send(&mut stream, "200 OK", HTML, "", &page(&name, Some(""), "", &body)).await
         }
@@ -662,21 +689,35 @@ async fn serve(app: &AppHandle, mut stream: TcpStream) -> std::io::Result<()> {
             };
             let data_dir = app.state::<AppState>().data_dir.clone();
             let wanted = parts.get(2).copied().unwrap_or("");
+            let burn = request.query.get("b").and_then(|track| track.parse::<u32>().ok());
             if wanted == "index.m3u8" {
                 let path = file.path.clone();
                 let seconds = tauri::async_runtime::spawn_blocking(move || stream_out::length(&path, file.duration)).await.ok().flatten();
                 return match seconds {
-                    Some(seconds) => send(&mut stream, "200 OK", "application/vnd.apple.mpegurl", "", stream_out::playlist(seconds).as_bytes()).await,
+                    Some(seconds) => send(&mut stream, "200 OK", "application/vnd.apple.mpegurl", "", stream_out::playlist(seconds, burn).as_bytes()).await,
                     None => send(&mut stream, "404 Not Found", "text/plain", "", b"Not found").await,
                 };
             }
             let piece = wanted.strip_suffix(".ts").and_then(|piece| piece.parse::<u32>().ok());
             let made = match piece {
-                Some(piece) => stream_out::piece(&data_dir, id, &file.path, piece).await,
+                Some(piece) => stream_out::piece(&data_dir, id, &file.path, piece, burn).await,
                 None => None,
             };
             match made {
                 Some(made) => send_file(&mut stream, &made.to_string_lossy(), None).await,
+                None => send(&mut stream, "404 Not Found", "text/plain", "", b"Not found").await,
+            }
+        }
+        ("u", Some(id)) => {
+            let Some(file) = with_db(app, |conn| db::file(conn, id)).flatten() else {
+                return send(&mut stream, "404 Not Found", "text/plain", "", b"Not found").await;
+            };
+            let data_dir = app.state::<AppState>().data_dir.clone();
+            let key = parts.get(2).copied().unwrap_or("").trim_end_matches(".vtt").to_string();
+            // Pulling a track out of a big file means reading through it, so it runs off to the side.
+            let text = tauri::async_runtime::spawn_blocking(move || stream_out::subtitle_text(&data_dir, id, &file.path, &key)).await.ok().flatten();
+            match text {
+                Some(text) => send(&mut stream, "200 OK", "text/vtt; charset=utf-8", "", &text).await,
                 None => send(&mut stream, "404 Not Found", "text/plain", "", b"Not found").await,
             }
         }
