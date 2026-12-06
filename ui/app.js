@@ -210,6 +210,16 @@ function overlay(item, withChip) {
 }
 
 const PREVIEW_DELAY_MS = 800;
+const SCROLL_SETTLE_MS = 140;
+
+// While anything scrolls, cards pass under a still pointer; holding hover off
+// until the scrolling settles stops them jumping the moment the pointer moves.
+let scrollSettle = null;
+document.addEventListener("scroll", () => {
+  document.documentElement.classList.add("scrolling");
+  clearTimeout(scrollSettle);
+  scrollSettle = setTimeout(() => document.documentElement.classList.remove("scrolling"), SCROLL_SETTLE_MS);
+}, { capture: true, passive: true });
 const PREVIEW_GIVE_UP_MS = 10000;
 const HERO_TRAILER_DELAY_MS = 1500;
 const calmMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -341,6 +351,7 @@ function attachHeroTrailer(hero, item) {
   if (!item.tmdbId || calmMotion.matches) return;
   let player = null;
   let mute = null;
+  let textToggle = null;
   const holder = h("div", { class: "hero-trailer" });
   const watcher = new MutationObserver(() => document.documentElement.classList.contains("playing") && stop());
   const stop = () => {
@@ -348,6 +359,8 @@ function attachHeroTrailer(hero, item) {
     watcher.disconnect();
     player?.stop();
     mute?.remove();
+    textToggle?.remove();
+    hero.classList.remove("clean");
     holder.remove();
     if (heroTrailer === player) heroTrailer = null;
     player = null;
@@ -359,7 +372,11 @@ function attachHeroTrailer(hero, item) {
       onPlaying: () => {
         holder.classList.add("live");
         mute = muteControl(player, "button", "icon-btn hero-mute");
-        hero.append(mute);
+        textToggle = h("button", { class: "btn glass hero-text-toggle", onclick: () => {
+          const clean = hero.classList.toggle("clean");
+          textToggle.textContent = clean ? "Show text" : "Hide text";
+        } }, "Hide text");
+        hero.append(textToggle, mute);
       },
       onGone: stop,
     });
@@ -379,12 +396,50 @@ function card(item) {
     overlay(item, true),
     item.match && h("span", { class: "match" }, `${item.match}% match`),
     item.flag && h("span", { class: "match flag" }, item.flag),
-    !item.inLibrary && h("span", { class: "badge-online" }, "ONLINE"),
+    !item.inLibrary && onlineBadge(item),
     h("span", { class: "card-title" }, item.title),
     progressBar(item.watchProgress),
+    hideControl(item, () => node),
   );
   attachPreview(node, item);
   return node;
+}
+
+/** The corner mark on a title that is not in the library: when it comes out, if it has not yet. */
+function onlineBadge(item) {
+  return item.coming ? h("span", { class: "badge-online coming" }, item.coming) : h("span", { class: "badge-online" }, "ONLINE");
+}
+
+/**
+ * A small "Not interested" control for a title outside the library. It sits
+ * inside a card that is itself a button, so it is a span acting as one.
+ */
+function hideControl(item, holder) {
+  if (item.inLibrary || !item.tmdbId) return null;
+  const press = async (event) => {
+    event.stopPropagation();
+    event.preventDefault();
+    try {
+      await api.hide(item);
+    } catch (error) {
+      toast(String(error));
+      return;
+    }
+    state.known.delete(item.id);
+    const node = holder();
+    node.classList.add("leaving");
+    setTimeout(() => node.remove(), calmMotion.matches ? 0 : 320);
+    toast(`You will not be shown ${item.title} again. Hidden titles can be brought back in Settings.`);
+  };
+  return h(
+    "span",
+    {
+      class: "card-hide", role: "button", tabindex: "0", title: "Not interested", "aria-label": `Not interested in ${item.title}`,
+      onclick: press,
+      onkeydown: (event) => (event.key === "Enter" || event.key === " ") && press(event),
+    },
+    icon("close"),
+  );
 }
 
 function row(heading, items, note) {
@@ -397,16 +452,24 @@ function row(heading, items, note) {
   );
 }
 
+const STRIP_GAP = 16;
+
 /** A sideways-scrolling strip with previous/next buttons that appear when there is more to see. */
 function stripWithArrows(cards) {
   const strip = h("div", { class: "strip" }, cards);
-  const move = (direction) => strip.scrollBy({ left: direction * Math.max(320, strip.clientWidth * 0.85), behavior: "smooth" });
-  const previous = h("button", { class: "strip-arrow previous", "aria-label": "Previous titles", hidden: true, onclick: () => move(-1) }, h("i", {}));
-  const next = h("button", { class: "strip-arrow next", "aria-label": "More titles", hidden: true, onclick: () => move(1) }, h("i", {}));
+  // Arrows land on a card's edge; free scrolling is left exactly where it stops.
+  const move = (direction) => {
+    const step = (strip.firstElementChild?.offsetWidth ?? 300) + STRIP_GAP;
+    const whole = Math.max(1, Math.floor((strip.clientWidth * 0.85) / step));
+    const target = (Math.round(strip.scrollLeft / step) + direction * whole) * step;
+    strip.scrollTo({ left: target, behavior: "smooth" });
+  };
+  const previous = h("button", { class: "strip-arrow previous", "aria-label": "Previous titles", onclick: () => move(-1) }, h("i", {}));
+  const next = h("button", { class: "strip-arrow next", "aria-label": "More titles", onclick: () => move(1) }, h("i", {}));
   const sync = () => {
     const spare = strip.scrollWidth - strip.clientWidth;
-    previous.hidden = strip.scrollLeft < 8;
-    next.hidden = spare - strip.scrollLeft < 8;
+    previous.classList.toggle("off", strip.scrollLeft < 8);
+    next.classList.toggle("off", spare - strip.scrollLeft < 8);
   };
   strip.addEventListener("scroll", sync, { passive: true });
   // Sizes are only known once the strip is on the page, and change with the window.
@@ -762,15 +825,17 @@ function sourcesButton(item) {
 }
 
 function poster(item, index, online = false) {
+  let cell = null;
   return h(
     "div",
     { class: "poster-cell stagger", style: `--i:${index}` },
-    h(
+    cell = h(
       "button",
       { class: `poster${online ? " online" : ""}`, "aria-label": item.title, onclick: () => openFromGrid(item) },
       art(item, "poster"),
-      online ? h("span", { class: "badge-online" }, "ONLINE") : overlay(item, false),
+      online ? onlineBadge(item) : overlay(item, false),
       !online && progressBar(item.watchProgress),
+      online && hideControl(item, () => cell.parentNode),
     ),
     h("div", {}, h("div", { class: "poster-name" }, item.title), h("div", { class: "poster-meta" }, [item.year, item.kind].filter(Boolean).join(" · "))),
     online && sourcesButton(item),
@@ -1141,7 +1206,7 @@ function statusBadge(item) {
   const download = downloadOf(item);
   if (download) return h("span", { class: "status out" }, { failed: "Download failed", queued: "Queued", paused: "Download paused" }[download.state] ?? "Downloading");
   if (item.inLibrary) return h("span", { class: "status in" }, item.watched ? "In your library · Watched" : "In your library");
-  return h("span", { class: "status out" }, "Not in your library");
+  return h("span", { class: "status out" }, item.coming ? `Not released yet · ${item.coming}` : "Not in your library");
 }
 
 const DOWNLOAD_STATES = { paused: "Paused", "waiting for VPN": "Waiting for VPN", "waiting for the scheduled hours": "Waiting for the scheduled hours", "waiting for disk space": "Waiting for disk space", finishing: "Adding to library", starting: "Starting", connecting: "Looking for people sharing it", "checking files": "Checking what is already downloaded" };

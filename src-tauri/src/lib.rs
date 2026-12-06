@@ -434,7 +434,7 @@ async fn online_search(app: AppHandle, query: String, kind: String) -> Result<Ve
             .iter()
             .map(|kind| OnlineTitle {
                 key: format!("search:{kind}:{}", query.to_lowercase()),
-                found: tmdb::Found { tmdb_id: 0, kind, name: query.clone(), year: None, overview: String::new(), poster: None, backdrop: None, rating: 0.0, anime: false },
+                found: tmdb::Found { tmdb_id: 0, kind, name: query.clone(), year: None, date: None, overview: String::new(), poster: None, backdrop: None, rating: 0.0, anime: false },
             })
             .collect()
     };

@@ -74,6 +74,14 @@ function backendKind(item) {
   return item.kind === "Series" ? "show" : "movie";
 }
 
+/** "Coming 12 Mar 2027" for a release day still ahead, otherwise nothing. */
+function comingText(date) {
+  if (!date) return "";
+  const day = new Date(`${date}T00:00:00`);
+  if (Number.isNaN(day.getTime()) || day <= new Date()) return "";
+  return `Coming ${day.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}`;
+}
+
 /** Converts a title found online (not in the library) into the screen shape. */
 function fromOnline(found) {
   return {
@@ -82,6 +90,7 @@ function fromOnline(found) {
     title: found.name,
     kind: found.kind === "show" ? "Series" : "Film",
     year: found.year,
+    coming: comingText(found.date),
     genre: "",
     genres: [],
     rating: found.rating > 0 ? found.rating.toFixed(1) : "",

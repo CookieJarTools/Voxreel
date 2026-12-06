@@ -135,7 +135,7 @@ pub async fn upcoming(app: AppHandle) -> Result<Vec<Upcoming>, String> {
                 } else {
                     (tmdb::release_date(&client, &key, id).await.ok()??, String::new())
                 };
-                let found = tmdb::Found { tmdb_id: id, kind, name, year, overview: String::new(), poster, backdrop: None, rating: 0.0, anime };
+                let found = tmdb::Found { tmdb_id: id, kind, name, year, date: None, overview: String::new(), poster, backdrop: None, rating: 0.0, anime };
                 Some(Upcoming { key: online_key(kind, id), found, date, label })
             })
         })
