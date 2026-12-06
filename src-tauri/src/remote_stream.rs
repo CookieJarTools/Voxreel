@@ -26,6 +26,28 @@ const MOST_AT_ONCE: usize = 2;
 const HOLD_AHEAD: u32 = 30;
 const RESUME_AHEAD: u32 = 15;
 
+/// What the viewer chose for a stream; changing either means converting afresh.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct Pick {
+    /// The picture-based subtitle track drawn onto the video, if any.
+    pub burn: Option<u32>,
+    /// Which of the file's audio tracks to play, counting from 0.
+    pub audio: u32,
+}
+
+impl Pick {
+    pub fn read(query: &HashMap<String, String>) -> Self {
+        let number = |key: &str| query.get(key).and_then(|value| value.parse::<u32>().ok());
+        Self { burn: number("b"), audio: number("a").unwrap_or(0) }
+    }
+
+    /// The same choice as the end of an address ("?b=1&a=2"), empty when it is the usual one.
+    pub fn mark(&self) -> String {
+        let parts: Vec<String> = self.burn.map(|track| format!("b={track}")).into_iter().chain((self.audio > 0).then(|| format!("a={}", self.audio))).collect();
+        if parts.is_empty() { String::new() } else { format!("?{}", parts.join("&")) }
+    }
+}
+
 struct Running {
     child: Child,
     folder: PathBuf,
@@ -35,8 +57,7 @@ struct Running {
     /// The latest piece the phone asked for.
     asked: u32,
     held: bool,
-    /// The picture-based subtitle track drawn onto the video, if any.
-    burn: Option<u32>,
+    pick: Pick,
 }
 
 impl Drop for Running {
@@ -69,8 +90,8 @@ pub fn length(path: &str, known: f64) -> Option<f64> {
 }
 
 /// The list of every piece, which is all the phone needs to start and to seek.
-pub fn playlist(seconds: f64, burn: Option<u32>) -> String {
-    let mark = burn.map(|track| format!("?b={track}")).unwrap_or_default();
+pub fn playlist(seconds: f64, pick: Pick) -> String {
+    let mark = pick.mark();
     let pieces = (seconds / f64::from(PIECE)).ceil().max(1.0) as u32;
     let mut text = format!("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{PIECE}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n");
     for piece in 0..pieces {
@@ -81,7 +102,7 @@ pub fn playlist(seconds: f64, burn: Option<u32>) -> String {
     text
 }
 
-fn start(data_dir: &Path, id: i64, path: &str, first: u32, burn: Option<u32>) -> std::io::Result<Running> {
+fn start(data_dir: &Path, id: i64, path: &str, first: u32, pick: Pick) -> std::io::Result<Running> {
     let folder = data_dir.join("phone-stream").join(format!("{id}-{first}"));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder)?;
@@ -92,10 +113,13 @@ fn start(data_dir: &Path, id: i64, path: &str, first: u32, burn: Option<u32>) ->
         .args(["-sn", "-dn"])
         // 720p H.264 with stereo AAC plays on every phone and converts faster than real time.
         .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-profile:v", "high", "-level", "4.1"])
-        .args(match burn {
-            // Picture subtitles cannot be sent as text, so they are drawn onto the video.
-            Some(track) => vec!["-filter_complex".to_string(), format!("[0:v:0][0:s:{track}]overlay,scale=-2:'min(720,ih)',format=yuv420p[v]"), "-map".into(), "[v]".into(), "-map".into(), "0:a:0?".into()],
-            None => vec!["-map".to_string(), "0:v:0".into(), "-map".into(), "0:a:0?".into(), "-vf".into(), "scale=-2:'min(720,ih)',format=yuv420p".into()],
+        .args({
+            let sound = format!("0:a:{}?", pick.audio);
+            match pick.burn {
+                // Picture subtitles cannot be sent as text, so they are drawn onto the video.
+                Some(track) => vec!["-filter_complex".to_string(), format!("[0:v:0][0:s:{track}]overlay,scale=-2:'min(720,ih)',format=yuv420p[v]"), "-map".into(), "[v]".into(), "-map".into(), sound],
+                None => vec!["-map".to_string(), "0:v:0".into(), "-map".into(), sound, "-vf".into(), "scale=-2:'min(720,ih)',format=yuv420p".into()],
+            }
         })
         // A picture boundary exactly every piece, so pieces from separate runs line up.
         // (The encoder's clock counts from where this run started, whatever the film's own time.)
@@ -118,7 +142,7 @@ fn start(data_dir: &Path, id: i64, path: &str, first: u32, burn: Option<u32>) ->
             Ok(())
         });
     }
-    Ok(Running { child: command.spawn()?, folder, first, used: Instant::now(), asked: first, held: false, burn })
+    Ok(Running { child: command.spawn()?, folder, first, used: Instant::now(), asked: first, held: false, pick })
 }
 
 fn newest(folder: &Path, first: u32) -> Option<u32> {
@@ -131,11 +155,11 @@ enum Look {
     Gone,
 }
 
-fn look(data_dir: &Path, id: i64, path: &str, piece: u32, burn: Option<u32>) -> Look {
+fn look(data_dir: &Path, id: i64, path: &str, piece: u32, pick: Pick) -> Look {
     let Ok(mut guard) = RUNNING.lock() else { return Look::Gone };
     let running = guard.get_or_insert_with(HashMap::new);
     running.retain(|other, run| *other == id || run.used.elapsed() < IDLE_LIMIT);
-    if let Some(run) = running.get_mut(&id).filter(|run| run.burn == burn) {
+    if let Some(run) = running.get_mut(&id).filter(|run| run.pick == pick) {
         run.used = Instant::now();
         run.asked = piece;
         pace(run);
@@ -161,7 +185,7 @@ fn look(data_dir: &Path, id: i64, path: &str, piece: u32, burn: Option<u32>) -> 
         }
     }
     running.remove(&id);
-    match start(data_dir, id, path, piece, burn) {
+    match start(data_dir, id, path, piece, pick) {
         Ok(run) => {
             running.insert(id, run);
             Look::Wait
@@ -171,10 +195,10 @@ fn look(data_dir: &Path, id: i64, path: &str, piece: u32, burn: Option<u32>) -> 
 }
 
 /// The file holding one piece, converting it first if need be.
-pub async fn piece(data_dir: &Path, id: i64, path: &str, piece: u32, burn: Option<u32>) -> Option<PathBuf> {
+pub async fn piece(data_dir: &Path, id: i64, path: &str, piece: u32, pick: Pick) -> Option<PathBuf> {
     let began = Instant::now();
     while began.elapsed() < WAIT_LIMIT {
-        match look(data_dir, id, path, piece, burn) {
+        match look(data_dir, id, path, piece, pick) {
             Look::Ready(file) => return Some(file),
             Look::Gone => return None,
             Look::Wait => tokio::time::sleep(Duration::from_millis(150)).await,
@@ -235,6 +259,36 @@ fn language_name(code: &str) -> &str {
         "und" | "" => "Unknown language",
         other => other,
     }
+}
+
+/// The file's audio tracks, in order, each with a name to show.
+pub fn audio_tracks(path: &str) -> Vec<String> {
+    let probe = Command::new("ffprobe").args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=channels:stream_tags=language,title", "-of", "json", path]).output();
+    let streams = probe.ok().and_then(|output| serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()).and_then(|found| found["streams"].as_array().cloned()).unwrap_or_default();
+    streams
+        .iter()
+        .map(|stream| {
+            let name = language_name(stream["tags"]["language"].as_str().unwrap_or(""));
+            let title = stream["tags"]["title"].as_str().unwrap_or("");
+            // Commentary and the like are worth naming; a title repeating the language is not.
+            let (name, extra) = if title.is_empty() || title.len() > 40 || title.eq_ignore_ascii_case(name) {
+                (name, String::new())
+            } else if title.to_lowercase().contains(&name.to_lowercase()) {
+                // "Spanish (Latin America)" says more than "Spanish" alone.
+                (title, String::new())
+            } else {
+                (name, format!(" · {title}"))
+            };
+            let sound = match stream["channels"].as_u64() {
+                Some(1) => " · mono",
+                Some(2) => " · stereo",
+                Some(6) => " · 5.1",
+                Some(8) => " · 7.1",
+                _ => "",
+            };
+            format!("{name}{extra}{sound}")
+        })
+        .collect()
 }
 
 const TEXT_FILES: [&str; 3] = ["srt", "ass", "vtt"];
@@ -316,7 +370,7 @@ mod tests {
 
     #[test]
     fn playlist_covers_the_whole_length() {
-        let text = playlist(14.0, None);
+        let text = playlist(14.0, Pick::default());
         assert_eq!(text.matches(".ts").count(), 3);
         assert!(text.contains("#EXTINF:2.000,\n2.ts"));
         assert!(text.ends_with("#EXT-X-ENDLIST\n"));
