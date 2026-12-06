@@ -318,9 +318,9 @@ html.playing:has(.player.idle) .titlebar { opacity: 0; pointer-events: none; }
 .poster .card-hide { bottom: auto; top: 8px; right: 8px; }
 .badge-online.coming { background: rgba(11, 11, 14, .82); color: var(--accent); border: 1px solid rgba(242, 169, 59, .55); letter-spacing: .02em; font-weight: 700; }
 .hero-text-toggle { position: absolute; right: calc(var(--pad) + 56px); bottom: 32px; z-index: 2; min-height: 44px; }
-.hero-body, .hero::before, .hero-back { transition: opacity .5s var(--ease); }
+.hero-body, .hero::before, .hero::after, .hero-back { transition: opacity .5s var(--ease); }
 .hero.clean .hero-body { opacity: 0; pointer-events: none; }
-.hero.clean::before { opacity: 0; }
+.hero.clean::before, .hero.clean::after { opacity: 0; }
 .card:hover, .card:focus-visible { transform: translateY(-6px) scale(1.04); box-shadow: 0 22px 44px rgba(0, 0, 0, .6); border-color: var(--line-2); z-index: 1; }
 .card:hover .art, .card:focus-visible .art { transform: scale(1.08); }
 .card.previewing { transform: translateY(-8px) scale(1.42); z-index: 3; box-shadow: 0 28px 60px rgba(0, 0, 0, .7); transition-duration: .55s; }
