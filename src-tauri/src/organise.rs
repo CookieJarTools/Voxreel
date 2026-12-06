@@ -115,6 +115,11 @@ fn is_bonus(staging: &Path, video: &Path) -> bool {
     !numbered && BONUS_WORDS.iter().any(|word| inside.contains(word))
 }
 
+/// The same question for a file still listed inside a download, by its path there.
+pub fn bonus_in_download(inside: &Path) -> bool {
+    is_bonus(Path::new(""), inside)
+}
+
 /// Whether a video in a series download is a special: it sits in a specials
 /// or season 0 folder, or its name says special, OVA, OAD or ONA. Bonus clips
 /// such as trailers and creditless openings are not specials.

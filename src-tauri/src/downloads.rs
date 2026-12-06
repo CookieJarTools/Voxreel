@@ -23,6 +23,57 @@ const DEFAULT_RUNNING: usize = 2;
 const MOST_RUNNING: usize = 6;
 const WANTED_FILES: &str = r"(?i)\.(mkv|mp4|m4v|avi|mov|webm|ts|m2ts|wmv|mpg|srt|ass|ssa|sub)$";
 
+/// Skipping bonus clips must never cost the download itself: if they would
+/// come to more than this share of its video, the names are misleading and
+/// everything is fetched.
+const MOST_SKIPPED_SHARE: f64 = 0.5;
+
+/// Which of a download's files to fetch, by position: videos and subtitles,
+/// without samples, trailers, extras and creditless openings. `None` means
+/// there is nothing to leave out beyond what the engine already skips.
+fn worth_fetching(files: &[(PathBuf, u64)]) -> Option<HashSet<usize>> {
+    let wanted = regex::Regex::new(WANTED_FILES).ok()?;
+    let usable: Vec<usize> = (0..files.len()).filter(|index| wanted.is_match(&files[*index].0.to_string_lossy())).collect();
+    let videos = |indexes: &[usize]| -> u64 { indexes.iter().filter(|index| scanner::is_video(&files[**index].0)).map(|index| files[*index].1).sum() };
+    // The largest video is the film or an episode whatever it is called ("The Interview", "Sample").
+    let largest = usable.iter().copied().filter(|index| scanner::is_video(&files[*index].0)).max_by_key(|index| files[*index].1);
+    let kept: Vec<usize> = usable.iter().copied().filter(|index| Some(*index) == largest || !organise::bonus_in_download(&files[*index].0)).collect();
+    if kept.len() == usable.len() {
+        return None;
+    }
+    let (all, left) = (videos(&usable), videos(&kept));
+    if all == 0 || (all - left) as f64 / all as f64 > MOST_SKIPPED_SHARE {
+        return None;
+    }
+    Some(kept.into_iter().collect())
+}
+
+/// How long a new download gets to finish setting up before its bonus clips are given up on.
+const SETUP_LIMIT: Duration = Duration::from_secs(600);
+
+/// Tells the engine to leave a new download's bonus clips alone. The engine
+/// only takes that once the download has finished setting up, so it is done
+/// on the side. Failing to only means they are fetched and thrown away when
+/// the download is filed.
+fn skip_bonus_files(session: &Arc<Session>, handle: &Arc<ManagedTorrent>, name: &str) {
+    let listed = handle.with_metadata(|metadata| metadata.info.iter_file_details().map(|file| (file.filename.to_pathbuf(), file.len)).collect::<Vec<_>>());
+    let Ok(files) = listed else { return };
+    let Some(keep) = worth_fetching(&files) else { return };
+    let (session, handle, name) = (session.clone(), handle.clone(), name.to_string());
+    tauri::async_runtime::spawn(async move {
+        let ready = tokio::time::timeout(SETUP_LIMIT, handle.wait_until_initialized()).await;
+        let outcome = match ready {
+            Ok(Ok(())) => session.update_only_files(&handle, &keep).await.map_err(text),
+            Ok(Err(error)) => Err(text(error)),
+            Err(_) => Err("it took too long to set up".to_string()),
+        };
+        match outcome {
+            Ok(()) => eprintln!("downloads: \"{name}\" fetches {} of its {} files, leaving bonus clips out", keep.len(), files.len()),
+            Err(error) => eprintln!("downloads: could not skip bonus files of \"{name}\": {error}"),
+        }
+    });
+}
+
 struct Active {
     row: db::Download,
     handle: Arc<ManagedTorrent>,
@@ -274,6 +325,7 @@ async fn attach(app: &AppHandle, row: db::Download) -> Result<(), String> {
         }
         AddTorrentResponse::ListOnly(_) => return Err("The torrent could not be added".into()),
     };
+    skip_bonus_files(&session, &handle, &row.name);
     let key = row.key.clone();
     let active = Active { row, handle, held_for_vpn: false, finishing: false, paused: false, queued: false, slow_since: None };
     manager(app).active.lock().map_err(text)?.insert(key, active);
@@ -1058,4 +1110,42 @@ pub fn spawn_monitor(app: AppHandle) {
             tokio::time::sleep(TICK).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(files: &[(&str, u64)]) -> Vec<(PathBuf, u64)> {
+        files.iter().map(|(path, size)| (PathBuf::from(path), *size)).collect()
+    }
+
+    #[test]
+    fn bonus_clips_are_not_fetched() {
+        let files = listed(&[
+            ("Tidewater/S01/Tidewater.S01E01.mkv", 900),
+            ("Tidewater/S01/Tidewater.S01E02.Interview.With.A.Ghost.mkv", 900),
+            ("Tidewater/Extras/Behind the scenes.mkv", 300),
+            ("Tidewater/Extras/Behind the scenes.srt", 1),
+            ("Tidewater/NCOP 01.mkv", 50),
+            ("Tidewater/Sample/sample.mkv", 20),
+            ("Tidewater/readme.nfo", 1),
+        ]);
+        let keep = worth_fetching(&files).unwrap();
+        assert_eq!(keep, HashSet::from([0, 1]), "episodes stay, even one with a bonus word in its title");
+    }
+
+    #[test]
+    fn a_film_named_like_a_bonus_clip_is_still_fetched() {
+        let files = listed(&[("The.Interview.2014.1080p/The.Interview.2014.mkv", 9000), ("The.Interview.2014.1080p/Sample/sample.mkv", 40)]);
+        assert_eq!(worth_fetching(&files).unwrap(), HashSet::from([0]));
+    }
+
+    #[test]
+    fn nothing_is_skipped_when_names_would_cost_most_of_the_download() {
+        let files = listed(&[("Extras/Extras - 01.mkv", 500), ("Extras/Extras - 02.mkv", 500), ("Extras/Extras - 03.mkv", 500)]);
+        assert_eq!(worth_fetching(&files), None);
+        let plain = listed(&[("Show/Show.S01E01.mkv", 500), ("Show/Show.S01E01.srt", 1)]);
+        assert_eq!(worth_fetching(&plain), None, "nothing to leave out");
+    }
 }

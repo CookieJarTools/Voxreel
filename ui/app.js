@@ -276,7 +276,8 @@ function overlay(item, withChip) {
     "div",
     { class: "overlay" },
     withChip && h("span", { class: "meta-chip" }, cardMeta(item)),
-    h("span", { class: "play-circle" }, icon("play")),
+    // Nothing to play until a source has been found for it.
+    item.inLibrary !== false && h("span", { class: "play-circle" }, icon("play")),
   );
 }
 
@@ -288,6 +289,7 @@ const SCROLL_SETTLE_MS = 140;
 let scrollSettle = null;
 document.addEventListener("scroll", () => {
   document.documentElement.classList.add("scrolling");
+  for (const card of document.querySelectorAll(".card.hovered")) card.classList.remove("hovered");
   clearTimeout(scrollSettle);
   scrollSettle = setTimeout(() => document.documentElement.classList.remove("scrolling"), SCROLL_SETTLE_MS);
 }, { capture: true, passive: true });
@@ -473,6 +475,10 @@ function card(item) {
     hideControl(item, () => node),
     cardRating(item),
   );
+  // The pointer being over the card is tracked here as well as by :hover, which
+  // the webview can drop for a moment when the trailer's frame is added under it.
+  node.addEventListener("pointerenter", (event) => event.pointerType !== "touch" && node.classList.add("hovered"));
+  node.addEventListener("pointerleave", () => node.classList.remove("hovered"));
   attachPreview(node, item);
   return node;
 }
