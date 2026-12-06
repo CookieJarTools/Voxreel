@@ -39,6 +39,8 @@ async function loadLibrary() {
     state.titles = [];
   }
   for (const item of state.titles) state.known.set(item.id, item);
+  // Want-to-watch titles the library does not hold are known too, so their list survives a restart.
+  for (const item of await api.watchlist().catch(() => [])) if (!state.known.has(item.id)) state.known.set(item.id, item);
   checkNewEpisodes();
   loadWanted();
 }
@@ -239,7 +241,7 @@ function buildScreen() {
   if (name === "films") return gridScreen("Films", library.filter((t) => t.kind === "Film"), "No films in your library yet.", ["movie"]);
   if (name === "anime") return gridScreen("Anime", library.filter((t) => t.anime), "No anime in your library yet.", ["anime"]);
   if (name === "list")
-    return gridScreen("My list", [...state.known.values()].filter((t) => t.favourite), "Add titles to your list from their page and they show up here.");
+    return gridScreen("Want to watch", [...state.known.values()].filter((t) => t.favourite), "Press Want to watch on any film or show, in your library or not, and it shows up here.");
   if (name === "discover") return discoverScreen();
   if (name === "person") return personScreen(state.route);
   if (name === "downloads") return downloadsScreen();
@@ -505,8 +507,35 @@ function matchChip(item) {
 function cardRating(item) {
   if (!item.inLibrary && !item.tmdbId) return null;
   const group = h("span", { class: "card-rate", role: "group", "aria-label": `Rate ${item.title}` });
+  const want = async (event) => {
+    event.stopPropagation();
+    event.preventDefault();
+    try {
+      await api.setList(item, !item.favourite);
+    } catch (error) {
+      toast(String(error));
+      return;
+    }
+    item.favourite = !item.favourite;
+    const known = state.known.get(item.id);
+    if (known) known.favourite = item.favourite;
+    else if (item.favourite) state.known.set(item.id, item);
+    draw();
+  };
+  const wantButton = () =>
+    h(
+      "span",
+      {
+        class: "card-rate-btn want", role: "button", tabindex: "0", "aria-pressed": String(Boolean(item.favourite)),
+        title: item.favourite ? "Remove from Want to watch" : "Want to watch", "aria-label": item.favourite ? "Remove from Want to watch" : "Want to watch",
+        onclick: want,
+        onkeydown: (event) => (event.key === "Enter" || event.key === " ") && want(event),
+      },
+      icon(item.favourite ? "check" : "plus"),
+    );
   const draw = () =>
     group.replaceChildren(
+      wantButton(),
       ...RATINGS.map((choice) => {
         const press = async (event) => {
           event.stopPropagation();
@@ -1078,7 +1107,7 @@ function gridScreen(heading, items, emptyText, discoverKinds = null) {
     { class: "page" },
     h("h1", { class: "page-title" }, heading),
     h("p", { class: "page-sub" }, items.length ? `${items.length} title${items.length === 1 ? "" : "s"}` : emptyText),
-    h("div", { class: "poster-grid", style: "margin-top:32px" }, items.map((item, i) => poster(item, i))),
+    h("div", { class: "poster-grid", style: "margin-top:32px" }, items.map((item, i) => poster(item, i, item.inLibrary === false))),
   );
   if (!discoverKinds) return page;
   const discover = h("div", { class: "rows discover" });
@@ -1408,7 +1437,7 @@ function ratingButtons(item) {
 }
 
 async function toggleList(item) {
-  await api.setList(item.id, !item.favourite);
+  await api.setList(item, !item.favourite);
   item.favourite = !item.favourite;
   if (isApp) await loadLibrary();
   render({ keepScroll: true });
@@ -1587,8 +1616,8 @@ function detailActions(item, detail) {
       ],
       onChange: (mode) => setFollow(item, mode),
     });
-  const list = (item.inLibrary || !isApp) &&
-    h("button", { class: "btn glass", "aria-pressed": String(item.favourite), onclick: () => toggleList(item) }, icon(item.favourite ? "check" : "plus"), "My list");
+  const list = (item.inLibrary || item.tmdbId || !isApp) &&
+    h("button", { class: "btn glass", "aria-pressed": String(Boolean(item.favourite)), onclick: () => toggleList(item) }, icon(item.favourite ? "check" : "plus"), "Want to watch");
   const watched = single && h("button", { class: "btn glass", onclick: () => markWatched(single) }, single.watched ? "Mark unwatched" : "Mark watched");
   // Every button on one line (wrapping to a second when the window is narrow),
   // and any download in progress as its own block underneath.

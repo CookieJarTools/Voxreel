@@ -87,6 +87,8 @@ const MATCH_ACCLAIM_TO = 9;
 let taste = null;
 /** Ratings given to titles outside the library, by "kind:tmdb id". */
 const onlineRatings = new Map();
+/** Titles outside the library on the want-to-watch list, as the catalogue gave them, by "kind:tmdb id". */
+const wantList = new Map();
 /** How strongly a title is tied to what has been rated, -1 to 1, by "kind:tmdb id". */
 const affinities = new Map();
 /** How far a tie to loved titles lifts a match towards the top, and a tie to disliked ones cuts it. */
@@ -148,6 +150,8 @@ function fromOnline(found) {
     year: found.year,
     coming: comingText(found.date),
     myRating: onlineRatings.get(`${found.kind}:${found.tmdb_id}`) ?? 0,
+    favourite: wantList.has(`${found.kind}:${found.tmdb_id}`),
+    raw: found,
     genreIds: found.genres ?? [],
     match: matchFor(found) || undefined,
     genre: "",
@@ -223,7 +227,23 @@ const app = {
     return { title: item, episodes: files.map(episodeFrom), files };
   },
 
-  setList: (id, on) => invoke("set_favourite", { id, favourite: on }),
+  /** Puts a title on the want-to-watch list or takes it off, whether or not the library has it. */
+  setList: async (item, on) => {
+    if (item.inLibrary) return invoke("set_favourite", { id: item.id, favourite: on });
+    const [kind, key] = [backendKind(item), `${backendKind(item)}:${item.tmdbId}`];
+    await invoke("set_watchlist", { kind, tmdbId: item.tmdbId, found: item.raw ?? { key: item.id, kind, tmdb_id: item.tmdbId, name: item.title, year: item.year ?? null }, on });
+    if (on) wantList.set(key, item.raw);
+    else wantList.delete(key);
+  },
+  /** The want-to-watch titles that are not in the library. */
+  watchlist: async () => {
+    const found = await invoke("watchlist");
+    wantList.clear();
+    for (const entry of found) wantList.set(`${entry.kind}:${entry.tmdb_id}`, entry);
+    const items = found.map(fromOnline);
+    for (const item of items) if (!online.has(item.id)) online.set(item.id, item);
+    return items;
+  },
   /** Rates a title, whether or not the library has it. */
   rate: async (item, rating) => {
     if (item.inLibrary) await invoke("set_rating", { id: item.id, rating });

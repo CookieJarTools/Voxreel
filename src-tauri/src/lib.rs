@@ -1029,6 +1029,18 @@ async fn affinity(app: AppHandle) -> Result<Vec<Affinity>, String> {
         .collect())
 }
 
+/// The titles outside the library that are on the want-to-watch list.
+#[tauri::command]
+fn watchlist(state: State<AppState>) -> Result<Vec<serde_json::Value>, String> {
+    Ok(with_db(&state, db::watchlist)?.iter().filter_map(|found| serde_json::from_str(found).ok()).collect())
+}
+
+/// Adds a title outside the library to the want-to-watch list, or takes it off.
+#[tauri::command]
+fn set_watchlist(state: State<AppState>, kind: String, tmdb_id: i64, found: serde_json::Value, on: bool) -> Result<(), String> {
+    with_db(&state, |conn| db::set_watchlist(conn, &kind, tmdb_id, &found.to_string(), on))
+}
+
 /// Rates a title that is not in the library; 0 clears the rating.
 #[tauri::command]
 fn rate_online(state: State<AppState>, rated: db::OnlineRating, name: String) -> Result<(), String> {
@@ -1747,6 +1759,8 @@ pub fn run() {
             hide_title,
             hidden_count,
             rate_online,
+            watchlist,
+            set_watchlist,
             affinity,
             online_ratings,
             taste,

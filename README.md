@@ -30,7 +30,7 @@ Artwork, genres and descriptions are optional and need a free TMDB API key, ente
 
 Each title's page has three ratings: Not for me, I like this, Love this. Home then shows:
 
-- **Suggested for you**: unwatched titles in your library, ranked by how well their genres fit what you rated, listed and watched, with a match percentage. Your own rating counts most, then My list, then having watched it. Titles marked Not for me pull their genres down and never seed suggestions.
+- **Suggested for you**: unwatched titles in your library, ranked by how well their genres fit what you rated, listed and watched, with a match percentage. Your own rating counts most, then Want to watch, then having watched it. Titles marked Not for me pull their genres down and never seed suggestions.
 - **You might like**: titles you do not have, built from TMDB's "people who liked this also liked" lists for your best-rated titles. Titles recommended by several of your favourites rank higher. Needs a TMDB key.
 
 - **New episodes out**: series in your library whose latest broadcast episode (according to TMDB) is newer than the latest one you have. The title's page then has a button that searches your indexers for exactly that episode. Checked each time the library loads; nothing is downloaded by itself.

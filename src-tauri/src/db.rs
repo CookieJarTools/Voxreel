@@ -79,6 +79,13 @@ CREATE TABLE IF NOT EXISTS hidden (
     at      INTEGER NOT NULL,
     PRIMARY KEY (kind, tmdb_id)
 );
+CREATE TABLE IF NOT EXISTS watchlist (
+    kind    TEXT NOT NULL,
+    tmdb_id INTEGER NOT NULL,
+    found   TEXT NOT NULL,
+    at      INTEGER NOT NULL,
+    PRIMARY KEY (kind, tmdb_id)
+);
 CREATE TABLE IF NOT EXISTS similar_cache (
     kind    TEXT NOT NULL,
     tmdb_id INTEGER NOT NULL,
@@ -807,6 +814,26 @@ pub fn similar_cached(conn: &Connection, kind: &str, tmdb_id: i64, newest: i64) 
 
 pub fn set_similar(conn: &Connection, kind: &str, tmdb_id: i64, items: &[String]) -> rusqlite::Result<()> {
     conn.execute("INSERT OR REPLACE INTO similar_cache (kind, tmdb_id, items, at) VALUES (?1, ?2, ?3, ?4)", params![kind, tmdb_id, items.join(","), now()])?;
+    Ok(())
+}
+
+/// Titles outside the library that the viewer wants to watch, oldest first,
+/// each as the catalogue entry it was added from. One whose title has since
+/// been added to the library is first moved onto that library title's list.
+pub fn watchlist(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    conn.execute("UPDATE titles SET favourite = 1 WHERE EXISTS (SELECT 1 FROM watchlist w WHERE w.kind = titles.kind AND w.tmdb_id = titles.tmdb_id)", [])?;
+    conn.execute("DELETE FROM watchlist WHERE EXISTS (SELECT 1 FROM titles t WHERE t.kind = watchlist.kind AND t.tmdb_id = watchlist.tmdb_id)", [])?;
+    let mut statement = conn.prepare("SELECT found FROM watchlist ORDER BY at, rowid")?;
+    let rows = statement.query_map([], |r| r.get(0))?;
+    rows.collect()
+}
+
+pub fn set_watchlist(conn: &Connection, kind: &str, tmdb_id: i64, found: &str, on: bool) -> rusqlite::Result<()> {
+    if on {
+        conn.execute("INSERT OR IGNORE INTO watchlist (kind, tmdb_id, found, at) VALUES (?1, ?2, ?3, ?4)", params![kind, tmdb_id, found, now()])?;
+    } else {
+        conn.execute("DELETE FROM watchlist WHERE kind = ?1 AND tmdb_id = ?2", params![kind, tmdb_id])?;
+    }
     Ok(())
 }
 

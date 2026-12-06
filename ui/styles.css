@@ -326,6 +326,7 @@ html.playing:has(.player.idle) .titlebar { opacity: 0; pointer-events: none; }
 .card-rate-btn { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: #fff; cursor: pointer; transition: background-color .2s var(--ease), color .2s var(--ease), transform .2s var(--ease); }
 .card-rate-btn .icon { width: 15px; height: 15px; }
 .card-rate-btn.flip .icon { transform: rotate(180deg); }
+.card-rate-btn.want { margin-right: 2px; }
 .card-rate-btn:hover { background: rgba(242, 240, 235, .18); }
 .card-rate-btn:active { transform: scale(.9); }
 .card-rate-btn[aria-pressed="true"] { color: var(--accent); background: rgba(242, 169, 59, .2); }

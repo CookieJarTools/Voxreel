@@ -358,6 +358,9 @@ struct Backup {
     /// Ratings of titles that are not in the library.
     #[serde(default)]
     online_ratings: Vec<db::OnlineRating>,
+    /// Titles outside the library on the want-to-watch list.
+    #[serde(default)]
+    watchlist: Vec<serde_json::Value>,
 }
 
 /// Writes watch history, lists, ratings, the wanted list and plain preferences to one file.
@@ -373,7 +376,7 @@ pub fn backup_export(app: AppHandle, path: String) -> Result<usize, String> {
             titles.push(BackupTitle { kind: title.kind, tmdb_id: title.tmdb_id, name: title.name, year: title.year, favourite: title.favourite, my_rating: title.my_rating, files });
         }
         let settings = db::settings(conn)?.into_iter().filter(|(key, _)| PORTABLE_SETTINGS.contains(&key.as_str())).collect();
-        Ok(Backup { app: "Voxreel".into(), version: BACKUP_VERSION, exported_at: db::now(), titles, wanted: db::wanted(conn)?, settings, online_ratings: db::online_ratings(conn)? })
+        Ok(Backup { app: "Voxreel".into(), version: BACKUP_VERSION, exported_at: db::now(), titles, wanted: db::wanted(conn)?, settings, online_ratings: db::online_ratings(conn)?, watchlist: db::watchlist(conn)?.iter().filter_map(|found| serde_json::from_str(found).ok()).collect() })
     })?;
     let body = serde_json::to_string_pretty(&backup).map_err(text)?;
     std::fs::write(&path, body).map_err(|error| format!("The backup could not be written: {error}"))?;
@@ -421,6 +424,11 @@ pub fn backup_import(app: AppHandle, path: String) -> Result<Restored, String> {
                 db::restore_watch_state(conn, title.id, state)?;
             }
             restored.titles += 1;
+        }
+        for found in &backup.watchlist {
+            if let (Some(kind), Some(tmdb_id)) = (found["kind"].as_str(), found["tmdb_id"].as_i64()) {
+                db::set_watchlist(conn, kind, tmdb_id, &found.to_string(), true)?;
+            }
         }
         for rated in &backup.online_ratings {
             db::keep_online_rating(conn, rated)?;

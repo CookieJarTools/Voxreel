@@ -163,8 +163,11 @@ export const demo = {
     return { title: item, episodes };
   },
 
-  async setList(id, on) {
-    catalogue.get(id).favourite = on;
+  async setList(item, on) {
+    catalogue.get(item.id).favourite = on;
+  },
+  async watchlist() {
+    return [];
   },
 
   async rate(item, rating) {

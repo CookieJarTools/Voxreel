@@ -597,7 +597,7 @@ export function settingsScreen(libraryChanged) {
       "section",
       {},
       h("h2", {}, "Backup"),
-      h("p", { class: "hint" }, "Saves what you have watched, where you stopped, My list, your ratings, the titles you follow and your preferences to one file. Restoring adds to what is here and never un-watches anything."),
+      h("p", { class: "hint" }, "Saves what you have watched, where you stopped, your Want to watch list, your ratings, the titles you follow and your preferences to one file. Restoring adds to what is here and never un-watches anything."),
       h("div", { class: "actions" }, h("button", { class: "btn small", onclick: exportBackup }, "Save a backup"), h("button", { class: "btn small", onclick: importBackup }, "Restore from a backup")),
       backupLine,
     ),
