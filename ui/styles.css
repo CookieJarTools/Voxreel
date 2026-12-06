@@ -70,7 +70,13 @@ html.framed.fullscreen { --titlebar: 0px; }
 .window-controls button.close:hover { background: #C8372D; color: #fff; }
 .window-controls button:focus-visible { outline-offset: -3px; }
 .window-controls svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; }
-.window-controls .phone-btn.on { color: var(--accent); }
+/* A labelled pill, so it reads as a feature and not as another window control. */
+.window-controls .phone-btn {
+  width: auto; height: 24px; align-self: center; margin-right: 10px; padding: 0 10px; display: flex; gap: 6px;
+  border-radius: 999px; border: 1px solid var(--line-2); color: var(--text); font: 600 12px/1 var(--display); white-space: nowrap;
+}
+.window-controls .phone-btn svg { width: 13px; height: 13px; }
+.window-controls .phone-btn.on { color: var(--accent); border-color: var(--accent); }
 html.playing .phone-btn { display: none; }
 .phone-pop {
   position: fixed; top: calc(var(--titlebar) + 8px); right: 12px; z-index: 41; width: 300px; padding: 20px;
