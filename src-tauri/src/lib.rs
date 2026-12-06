@@ -13,6 +13,7 @@ mod trailer;
 mod extras;
 mod remote;
 mod remote_online;
+mod remote_stream;
 mod subtitles;
 mod vpn;
 mod vpn_setup;

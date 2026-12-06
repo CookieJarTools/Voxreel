@@ -4,6 +4,7 @@
 //! converted, so a device plays only what its browser can decode.
 
 use crate::remote_online as online;
+use crate::remote_stream as stream_out;
 use crate::{db, AppState};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -122,6 +123,13 @@ pub fn remote_status(app: AppHandle) -> Status {
 }
 
 pub fn spawn(app: AppHandle) {
+    stream_out::clean(&app.state::<AppState>().data_dir);
+    tauri::async_runtime::spawn(async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            stream_out::tend();
+        }
+    });
     tauri::async_runtime::spawn(async move {
         loop {
             if !enabled(&app) {
@@ -483,6 +491,7 @@ fn title_page(title: &db::Title, files: &[db::MediaFile]) -> Vec<u8> {
 fn content_type(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
         "mp4" | "m4v" => "video/mp4",
+        "ts" => "video/mp2t",
         "webm" => "video/webm",
         "mkv" => "video/x-matroska",
         "mov" => "video/quicktime",
@@ -619,19 +628,57 @@ async fn serve(app: &AppHandle, mut stream: TcpStream) -> std::io::Result<()> {
             let following = with_db(app, |conn| db::files_for(conn, file.title_id)).unwrap_or_default().into_iter().skip_while(|other| other.id != id).nth(1);
             let next = following.as_ref().map(|next| format!("<a class=\"btn\" id=\"next\" href=\"/v/{}\">{PLAY_ICON}Next: {}</a>", next.id, episode_label(next))).unwrap_or_default();
             let which = episode_label(&file);
+            // Most library files are in formats phone browsers refuse, so the phone
+            // gets a converted stream where its browser can play one, and the file
+            // itself otherwise (or when asked for).
+            let converted = stream_out::available() && !request.query.contains_key("original");
+            let other = if !stream_out::available() {
+                String::new()
+            } else if converted {
+                format!("<a class=\"back\" href=\"/v/{id}?original=1\">Play the original file instead</a>")
+            } else {
+                format!("<a class=\"back\" href=\"/v/{id}\">Play the converted stream instead</a>")
+            };
             let body = format!(
-                "<video id=\"v\" controls playsinline preload=\"metadata\" src=\"/f/{id}\"></video><h1>{}</h1><p class=\"facts\">{which}</p><p class=\"note\" id=\"note\" role=\"status\"></p>{next}<a class=\"back\" href=\"/t/{}\">Back to {}</a>\
-                 <script>const v=document.getElementById('v'),start={:.1};let sent=0;\
+                "<video id=\"v\" controls playsinline preload=\"metadata\"></video><h1>{}</h1><p class=\"facts\">{which}</p><p class=\"note\" id=\"note\" role=\"status\"></p>{next}<a class=\"back\" href=\"/t/{}\">Back to {}</a><br>{other}\
+                 <script>const v=document.getElementById('v'),note=document.getElementById('note'),start={:.1};let sent=0;\
+                 const stream={converted}&&v.canPlayType('application/vnd.apple.mpegurl')!=='';\
+                 if({converted}&&!stream)note.textContent='This browser cannot play the converted stream, so the original file is being tried. Chrome and Safari can play it.';\
+                 v.src=stream?'/h/{id}/index.m3u8':'/f/{id}';\
                  v.addEventListener('loadedmetadata',()=>{{if(start>5&&start<v.duration-30)v.currentTime=start}});\
-                 v.addEventListener('timeupdate',()=>{{if(Math.abs(v.currentTime-sent)>15&&v.duration){{sent=v.currentTime;fetch('/p/{id}?t='+v.currentTime.toFixed(1)+'&d='+v.duration.toFixed(1))}}}});\
+                 v.addEventListener('timeupdate',()=>{{if(Math.abs(v.currentTime-sent)>15&&isFinite(v.duration)){{sent=v.currentTime;fetch('/p/{id}?t='+v.currentTime.toFixed(1)+'&d='+v.duration.toFixed(1))}}}});\
                  v.addEventListener('ended',()=>{{fetch('/p/{id}?t='+v.duration.toFixed(1)+'&d='+v.duration.toFixed(1));const n=document.getElementById('next');if(n)n.scrollIntoView()}});\
-                 v.addEventListener('error',()=>{{document.getElementById('note').textContent='This device cannot play this file as it is. Files in MP4 with H.264 video work almost everywhere; MKV and HEVC often do not.'}});</script>",
+                 v.addEventListener('error',()=>{{note.textContent=stream?'The converted stream stopped. Reload the page to carry on from where you were.':'This device cannot play this file as it is. Files in MP4 with H.264 video work almost everywhere; MKV, HEVC and AV1 often do not.'}});</script>",
                 escape(&name),
                 file.title_id,
                 escape(&name),
                 file.position
             );
             send(&mut stream, "200 OK", HTML, "", &page(&name, Some(""), "", &body)).await
+        }
+        ("h", Some(id)) => {
+            let Some(file) = with_db(app, |conn| db::file(conn, id)).flatten() else {
+                return send(&mut stream, "404 Not Found", "text/plain", "", b"Not found").await;
+            };
+            let data_dir = app.state::<AppState>().data_dir.clone();
+            let wanted = parts.get(2).copied().unwrap_or("");
+            if wanted == "index.m3u8" {
+                let path = file.path.clone();
+                let seconds = tauri::async_runtime::spawn_blocking(move || stream_out::length(&path, file.duration)).await.ok().flatten();
+                return match seconds {
+                    Some(seconds) => send(&mut stream, "200 OK", "application/vnd.apple.mpegurl", "", stream_out::playlist(seconds).as_bytes()).await,
+                    None => send(&mut stream, "404 Not Found", "text/plain", "", b"Not found").await,
+                };
+            }
+            let piece = wanted.strip_suffix(".ts").and_then(|piece| piece.parse::<u32>().ok());
+            let made = match piece {
+                Some(piece) => stream_out::piece(&data_dir, id, &file.path, piece).await,
+                None => None,
+            };
+            match made {
+                Some(made) => send_file(&mut stream, &made.to_string_lossy(), None).await,
+                None => send(&mut stream, "404 Not Found", "text/plain", "", b"Not found").await,
+            }
         }
         ("f", Some(id)) => match with_db(app, |conn| db::file(conn, id)).flatten() {
             Some(file) => send_file(&mut stream, &file.path, request.headers.get("range").map(String::as_str)).await,
