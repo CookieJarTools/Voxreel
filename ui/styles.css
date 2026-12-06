@@ -70,6 +70,20 @@ html.framed.fullscreen { --titlebar: 0px; }
 .window-controls button.close:hover { background: #C8372D; color: #fff; }
 .window-controls button:focus-visible { outline-offset: -3px; }
 .window-controls svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; }
+.window-controls .phone-btn.on { color: var(--accent); }
+html.playing .phone-btn { display: none; }
+.phone-pop {
+  position: fixed; top: calc(var(--titlebar) + 8px); right: 12px; z-index: 41; width: 300px; padding: 20px;
+  display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center;
+  border-radius: var(--r-panel); border: 1px solid var(--line-2); background: var(--surface-2); box-shadow: 0 16px 40px rgba(0, 0, 0, .5);
+}
+.phone-pop[hidden] { display: none; }
+.phone-pop h2 { font-size: 16px; margin: 0; }
+.phone-pop p { margin: 0; }
+.phone-pop .remote-qr { width: 190px; height: 190px; }
+.phone-pop .phone-address { color: var(--text); user-select: text; overflow-wrap: anywhere; }
+.phone-pop .remote-pin { margin: 0; }
+html.fullscreen .phone-pop, html.playing .phone-pop { display: none; }
 html.fullscreen .titlebar { display: none; }
 /* Over a playing video the bar floats on the picture and hides with the controls. */
 html.playing .titlebar { background: transparent; border-color: transparent; }

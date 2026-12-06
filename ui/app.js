@@ -1594,6 +1594,74 @@ function windowBar() {
     act(event.detail === 2 ? "maximise" : "drag");
   });
   bar.querySelectorAll("[data-window]").forEach((button) => (button.onclick = () => act(button.dataset.window)));
+  phoneShortcut();
+}
+
+/** Title-bar shortcut: switch the phone page on and show its code, without a trip to Settings. */
+function phoneShortcut() {
+  const invoke = window.__TAURI__.core.invoke;
+  const button = $("phone-btn");
+  const panel = h("div", { class: "phone-pop", role: "dialog", "aria-label": "Watch on a phone or tablet", hidden: true });
+  document.body.append(panel);
+
+  const close = () => {
+    panel.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", outside, true);
+    document.removeEventListener("keydown", escape, true);
+  };
+  const outside = (event) => {
+    if (!panel.contains(event.target) && !button.contains(event.target)) close();
+  };
+  const escape = (event) => {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    close();
+    button.focus();
+  };
+  const turn = async (on) => {
+    await invoke("set_setting", { key: "remote_enabled", value: on ? "1" : "0" });
+    await draw();
+  };
+  const draw = async () => {
+    let status;
+    try {
+      status = await invoke("remote_status");
+    } catch (error) {
+      panel.replaceChildren(h("p", { class: "hint" }, `The phone page could not be checked: ${error}`));
+      return;
+    }
+    button.classList.toggle("on", status.enabled);
+    if (!status.enabled) {
+      panel.replaceChildren(
+        h("h2", {}, "Watch on a phone or tablet"),
+        h("p", { class: "hint" }, "Puts your library on a small web page for devices on your home Wi-Fi, protected by a PIN."),
+        h("button", { class: "btn primary small wide", onclick: () => turn(true) }, "Turn on"),
+      );
+      return;
+    }
+    const typed = (status.named ?? status.address ?? "").replace("http://", "");
+    panel.replaceChildren(
+      h("h2", {}, "Watch on a phone or tablet"),
+      status.qr && h("img", { class: "remote-qr", alt: "QR code that opens your library on a phone", src: `data:image/svg+xml;utf8,${encodeURIComponent(status.qr)}` }),
+      h("p", { class: "remote-lead" }, status.qr ? "Point your phone's camera at the code" : "Open this on the same Wi-Fi"),
+      typed
+        ? h("p", { class: "hint" }, "Or type ", h("strong", { class: "phone-address" }, typed), status.named && ` (or ${status.address.replace("http://", "")})`)
+        : h("p", { class: "hint" }, "This computer's home network address could not be worked out. The page is on port 8765."),
+      h("p", { class: "remote-pin" }, "PIN ", h("strong", {}, status.pin)),
+      h("button", { class: "btn glass small wide", onclick: () => turn(false) }, "Turn off"),
+    );
+  };
+  button.onclick = async () => {
+    if (!panel.hidden) return close();
+    await draw();
+    panel.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", escape, true);
+  };
+  // Shows on the button whether the page is on, from the start.
+  invoke("remote_status").then((status) => button.classList.toggle("on", status.enabled)).catch(() => {});
 }
 
 function fullSeasonToggle(onChange) {
