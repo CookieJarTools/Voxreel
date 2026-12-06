@@ -353,7 +353,7 @@ html.playing:has(.player.idle) .titlebar { opacity: 0; pointer-events: none; }
 .hero-trailer .preview { inset: auto; left: 0; top: 50%; transform: translateY(-50%); width: 100%; height: auto; min-height: 100%; aspect-ratio: 16 / 9; opacity: 1; }
 .hero-mute { position: absolute; right: var(--pad); bottom: 32px; z-index: 2; width: 44px; height: 44px; }
 .match { position: absolute; left: 12px; top: 12px; z-index: 2; padding: 3px 10px; border-radius: var(--r-pill); background: rgba(11, 11, 14, .78); color: var(--accent); font-size: 12px; font-weight: 700; }
-.card .badge-online { position: absolute; right: 12px; top: 12px; z-index: 2; }
+.card .badge-online { position: absolute; left: auto; right: 12px; top: 12px; z-index: 2; }
 .match.flag { background: var(--accent); color: var(--accent-ink); }
 .btn.new-episode { border-color: rgba(242, 169, 59, .6); color: var(--accent); }
 .card:hover .match, .card:focus-visible .match { opacity: 0; }
@@ -371,7 +371,7 @@ html.playing:has(.player.idle) .titlebar { opacity: 0; pointer-events: none; }
   background: rgba(11, 11, 14, .5); opacity: 0; transition: opacity .3s var(--ease);
 }
 .card:hover .overlay, .card:focus-visible .overlay, .poster:hover .overlay, .poster:focus-visible .overlay { opacity: 1; }
-.meta-chip { padding: 4px 12px; border-radius: var(--r-pill); background: rgba(11, 11, 14, .78); font-size: 12px; font-weight: 600; color: #e6e3dd; }
+.meta-chip { max-width: calc(100% - 56px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 4px 12px; border-radius: var(--r-pill); background: rgba(11, 11, 14, .78); font-size: 12px; font-weight: 600; color: #e6e3dd; }
 .play-circle { width: 44px; height: 44px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; }
 .play-circle .icon { margin-left: 2px; }
 .progress { position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; height: 4px; background: rgba(242, 240, 235, .18); }
@@ -398,9 +398,12 @@ html.playing:has(.player.idle) .titlebar { opacity: 0; pointer-events: none; }
 .poster-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .poster-meta { color: var(--muted-2); font-size: 13px; }
 .badge-online {
-  position: absolute; top: 8px; left: 8px; z-index: 2; padding: 4px 8px; border-radius: 6px;
-  background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 800; letter-spacing: .08em;
+  position: absolute; top: 8px; left: 8px; z-index: 2; padding: 2px 7px; border-radius: 5px; cursor: pointer;
+  background: var(--accent); color: var(--accent-ink); font-size: 10px; line-height: 1.5; font-weight: 700; letter-spacing: .02em;
 }
+.badge-online:hover { background: #f6b955; }
+.badge-online.coming { cursor: default; }
+.match-note { color: var(--accent); font-weight: 700; }
 .poster .overlay { align-items: center; justify-content: center; }
 
 .skeleton { border-radius: var(--r-card); background: linear-gradient(100deg, var(--surface-2) 30%, #1e1e25 50%, var(--surface-2) 70%); background-size: 240% 100%; animation: shimmer 1.3s linear infinite; }

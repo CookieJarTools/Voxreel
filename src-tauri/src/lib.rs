@@ -434,7 +434,7 @@ async fn online_search(app: AppHandle, query: String, kind: String) -> Result<Ve
             .iter()
             .map(|kind| OnlineTitle {
                 key: format!("search:{kind}:{}", query.to_lowercase()),
-                found: tmdb::Found { tmdb_id: 0, kind, name: query.clone(), year: None, date: None, overview: String::new(), poster: None, backdrop: None, rating: 0.0, anime: false },
+                found: tmdb::Found { tmdb_id: 0, kind, name: query.clone(), year: None, date: None, genres: Vec::new(), overview: String::new(), poster: None, backdrop: None, rating: 0.0, anime: false },
             })
             .collect()
     };
@@ -774,6 +774,21 @@ impl Taste {
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
         ranked.into_iter().take(count).map(|(genre, _)| genre).collect()
     }
+}
+
+/// The viewer's liking per genre, 0 to 1, keyed by series genre id: once for
+/// anime and once for everything else. The screens use it to show how well a
+/// title that is not in the library is likely to suit.
+#[derive(serde::Serialize)]
+struct TasteWeights {
+    usual: HashMap<i64, f64>,
+    anime: HashMap<i64, f64>,
+}
+
+#[tauri::command]
+fn taste(state: tauri::State<AppState>) -> Result<TasteWeights, String> {
+    let titles = with_db(&state, db::titles)?;
+    Ok(TasteWeights { usual: Taste::of(&titles, false).weights, anime: Taste::of(&titles, true).weights })
 }
 
 /// From this fit up a series counts as the viewer's kind of thing.
@@ -1609,6 +1624,7 @@ pub fn run() {
             new_releases,
             hide_title,
             hidden_count,
+            taste,
             unhide_all,
             extras::collection,
             extras::disk_space,

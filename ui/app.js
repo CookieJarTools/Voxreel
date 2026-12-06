@@ -260,6 +260,12 @@ function metaText(item) {
   return [item.year, item.genre, item.length].filter(Boolean).join(" · ");
 }
 
+/** The short line on a card: genre and length, with "episodes" cut to "eps" so it stays on one line. */
+function cardMeta(item) {
+  const length = String(item.length ?? "").replace(/\bepisodes?\b/, (word) => (word === "episode" ? "ep" : "eps"));
+  return [item.genre, length].filter(Boolean).join(" · ") || [item.year, item.kind].filter(Boolean).join(" · ");
+}
+
 function progressBar(share) {
   if (!(share > 0) || share >= 1) return null;
   return h("div", { class: "progress" }, h("i", { style: `width:${(share * 100).toFixed(1)}%` }));
@@ -269,7 +275,7 @@ function overlay(item, withChip) {
   return h(
     "div",
     { class: "overlay" },
-    withChip && h("span", { class: "meta-chip" }, metaText(item) || item.kind),
+    withChip && h("span", { class: "meta-chip" }, cardMeta(item)),
     h("span", { class: "play-circle" }, icon("play")),
   );
 }
@@ -515,7 +521,17 @@ function cardRating(item) {
 
 /** The corner mark on a title that is not in the library: when it comes out, if it has not yet. */
 function onlineBadge(item) {
-  return item.coming ? h("span", { class: "badge-online coming" }, item.coming) : h("span", { class: "badge-online" }, "ONLINE");
+  if (item.coming) return h("span", { class: "badge-online coming" }, item.coming);
+  const open = (event) => {
+    event.stopPropagation();
+    event.preventDefault();
+    openSources(item);
+  };
+  return h(
+    "span",
+    { class: "badge-online", role: "button", tabindex: "0", title: `Find a source for ${item.title}`, onclick: open, onkeydown: (event) => (event.key === "Enter" || event.key === " ") && open(event) },
+    "Find source",
+  );
 }
 
 /**
@@ -1600,6 +1616,7 @@ function detailView(item, detail) {
           { class: "meta-row" },
           item.rating && h("span", { class: "rating-badge" }, item.rating),
           [item.year, item.kind, item.length, item.genre].filter(Boolean).map((part) => h("span", {}, String(part))),
+          !item.inLibrary && item.match > 0 && h("span", { class: "match-note" }, `${item.match}% match`),
           statusBadge(item),
         ),
         item.description && h("p", { class: "detail-desc" }, item.description),

@@ -74,6 +74,37 @@ function backendKind(item) {
   return item.kind === "Series" ? "show" : "movie";
 }
 
+/** Film genre ids that mean the same as a series genre, which is what the taste profile is kept in. */
+const AS_SERIES_GENRE = { 28: 10759, 12: 10759, 878: 10765, 14: 10765, 10752: 10768, 53: 9648 };
+const ANIMATION_GENRE = 16;
+const MATCH_LOWEST = 40;
+const MATCH_SPAN = 58;
+const MATCH_TASTE_SHARE = 0.85;
+const MATCH_ACCLAIM_FROM = 6;
+const MATCH_ACCLAIM_TO = 9;
+
+/** The viewer's liking per genre, fetched once and again after anything is rated. */
+let taste = null;
+function loadTaste() {
+  if (invoke) invoke("taste").then((found) => (taste = found)).catch(() => {});
+}
+loadTaste();
+
+/**
+ * How well a title outside the library is likely to suit, as a percentage:
+ * mostly how much its genres are liked, a little how well it is rated.
+ * Nothing when there is no taste to go on or the title lists no genres.
+ */
+function matchFor(found) {
+  const weights = found.anime ? taste?.anime : taste?.usual;
+  if (!weights || !Object.keys(weights).length) return 0;
+  const genres = [...new Set((found.genres ?? []).map((id) => AS_SERIES_GENRE[id] ?? id))].filter((id) => !(found.anime && id === ANIMATION_GENRE));
+  if (!genres.length) return 0;
+  const fit = genres.reduce((sum, id) => sum + (weights[id] ?? 0), 0) / genres.length;
+  const acclaim = Math.min(1, Math.max(0, (found.rating - MATCH_ACCLAIM_FROM) / (MATCH_ACCLAIM_TO - MATCH_ACCLAIM_FROM)));
+  return Math.round(MATCH_LOWEST + MATCH_SPAN * (fit * MATCH_TASTE_SHARE + acclaim * (1 - MATCH_TASTE_SHARE)));
+}
+
 /** "Coming 12 Mar 2027" for a release day still ahead, otherwise nothing. */
 function comingText(date) {
   if (!date) return "";
@@ -91,6 +122,7 @@ function fromOnline(found) {
     kind: found.kind === "show" ? "Series" : "Film",
     year: found.year,
     coming: comingText(found.date),
+    match: matchFor(found) || undefined,
     genre: "",
     genres: [],
     rating: found.rating > 0 ? found.rating.toFixed(1) : "",
@@ -165,7 +197,10 @@ const app = {
   },
 
   setList: (id, on) => invoke("set_favourite", { id, favourite: on }),
-  setRating: (id, rating) => invoke("set_rating", { id, rating }),
+  setRating: async (id, rating) => {
+    await invoke("set_rating", { id, rating });
+    loadTaste();
+  },
 
   /** Titles not in the library that fit what the viewer has liked. */
   /** The main cast of a title: [{ id, name, character, photo }]. */
