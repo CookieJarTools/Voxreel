@@ -410,7 +410,7 @@ export function settingsScreen(libraryChanged) {
     if (remoteCode.hidden) return;
     const typed = status.named ?? status.address;
     remoteCode.replaceChildren(
-      status.qr && h("img", { class: "remote-qr", alt: "QR code that opens your library on a phone", src: `data:image/svg+xml;utf8,${encodeURIComponent(status.qr)}` }),
+      status.qr ? h("img", { class: "remote-qr", alt: "QR code that opens your library on a phone", src: `data:image/svg+xml;utf8,${encodeURIComponent(status.qr)}` }) : "",
       h(
         "div",
         {},

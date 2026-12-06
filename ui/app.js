@@ -1786,7 +1786,7 @@ function phoneShortcut() {
       return;
     }
     const typed = (status.named ?? status.address ?? "").replace("http://", "");
-    panel.replaceChildren(
+    const parts = [
       h("h2", {}, "Watch on a phone or tablet"),
       status.qr && h("img", { class: "remote-qr", alt: "QR code that opens your library on a phone", src: `data:image/svg+xml;utf8,${encodeURIComponent(status.qr)}` }),
       h("p", { class: "remote-lead" }, status.qr ? "Point your phone's camera at the code" : "Open this on the same Wi-Fi"),
@@ -1797,7 +1797,9 @@ function phoneShortcut() {
       status.firewall && h("p", { class: "hint" }, "Blank page on the phone? This computer's firewall is probably blocking it. Run this once in a terminal:"),
       status.firewall && h("code", { class: "phone-command" }, status.firewall),
       h("button", { class: "btn glass small wide", onclick: () => turn(false) }, "Turn off"),
-    );
+    ];
+    // Parts that do not apply are left out; put on the page as they are they would read "null".
+    panel.replaceChildren(...parts.filter(Boolean));
   };
   button.onclick = async () => {
     if (!panel.hidden) return close();
