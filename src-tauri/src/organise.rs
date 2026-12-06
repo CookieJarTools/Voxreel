@@ -103,6 +103,66 @@ fn is_sample(path: &Path) -> bool {
     path.file_stem().and_then(|s| s.to_str()).map(|s| s.to_lowercase().contains("sample")).unwrap_or(false)
 }
 
+/// Words that mark a bonus clip rather than something to watch as part of the series.
+const BONUS_WORDS: [&str; 10] = ["sample", "trailer", "featurette", "extras", "behind the scenes", "interview", "ncop", "nced", "creditless", "preview"];
+
+/// Whether a video is a bonus clip (a trailer, a creditless opening and so on).
+/// A file that names its own season and episode is an episode whatever its title says.
+fn is_bonus(staging: &Path, video: &Path) -> bool {
+    let inside = video.strip_prefix(staging).unwrap_or(video).to_string_lossy().to_lowercase();
+    let stem = video.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+    let numbered = regex::Regex::new(r"s\d{1,2}[ ._-]?e\d{1,3}").map(|pattern| pattern.is_match(&stem)).unwrap_or(false);
+    !numbered && BONUS_WORDS.iter().any(|word| inside.contains(word))
+}
+
+/// Whether a video in a series download is a special: it sits in a specials
+/// or season 0 folder, or its name says special, OVA, OAD or ONA. Bonus clips
+/// such as trailers and creditless openings are not specials.
+fn is_special(staging: &Path, video: &Path) -> bool {
+    let inside = video.strip_prefix(staging).unwrap_or(video).to_string_lossy().to_lowercase();
+    if is_bonus(staging, video) {
+        return false;
+    }
+    regex::Regex::new(r"\b(specials?|ovas?|oads?|onas?|season[ ._-]?0+|s0+)\b|s00e\d+")
+        .map(|word| word.is_match(&inside))
+        .unwrap_or(false)
+}
+
+/// The number a special carries in its own name, if any: `S00E03`, or a bare `- 03`.
+fn special_number(video: &Path) -> Option<u32> {
+    let stem = video.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+    let pattern = regex::Regex::new(r"s00e(\d{1,3})|(?:^|[ ._-])(?:ep?|sp|special|ova|oad|ona)?[ ._-]*(\d{1,2})(?:v\d)?(?:[ ._\[(-]|$)").ok()?;
+    let found = pattern.captures(&stem)?;
+    found.get(1).or(found.get(2))?.as_str().parse().ok().filter(|number| *number > 0)
+}
+
+/// Files the specials of a series download as season 0, each keeping its own
+/// name after the number so the same special is never filed twice.
+fn place_specials(specials: &[&PathBuf], all: &[PathBuf], folder: &Path, name: &str, filed: &mut Filed) -> std::io::Result<()> {
+    let existing: Vec<String> = std::fs::read_dir(folder)
+        .map(|entries| entries.flatten().filter_map(|entry| entry.file_name().into_string().ok()).collect())
+        .unwrap_or_default();
+    let number_of = |file: &str| regex::Regex::new(r"S00E(\d+)").ok()?.captures(file)?[1].parse::<u32>().ok();
+    let mut taken: std::collections::HashSet<u32> = existing.iter().filter_map(|file| number_of(file)).collect();
+    let mut ordered = specials.to_vec();
+    ordered.sort();
+    for video in ordered {
+        let own = safe_name(video.file_stem().and_then(|s| s.to_str()).unwrap_or(""));
+        let ending = format!(" - {own}.{}", extension(video));
+        if existing.iter().any(|file| file.ends_with(&ending)) {
+            continue;
+        }
+        let number = special_number(video).filter(|number| !taken.contains(number)).unwrap_or_else(|| (1..).find(|n| !taken.contains(n)).unwrap_or(1));
+        taken.insert(number);
+        let target = folder.join(format!("{} - S00E{number:02}{ending}", safe_name(name)));
+        if place(video, &target)? {
+            filed.placed.push(target.clone());
+        }
+        place_subtitles(video, &target, all, &mut filed.placed)?;
+    }
+    Ok(())
+}
+
 /// Hard-links so filing is instant and needs no extra disk space, falling
 /// back to copying across filesystems. Never overwrites a file.
 fn place(source: &Path, target: &Path) -> std::io::Result<bool> {
@@ -159,11 +219,22 @@ fn organise_show(files: &[PathBuf], staging: &Path, root: &Path, films_root: Opt
     let show = titled(name, year);
     let mut filed = Filed::default();
     let videos = real_videos(files, &mut filed);
+    let mut specials = Vec::new();
     for video in &videos {
         let parsed = scanner::parse_episode(staging, video);
+        // A film bundled with the series is checked first, so "Movies/… Special Edition (2021)" stays a film.
+        let bundled_film = films_root.is_some() && film_in_pack(staging, video);
+        if !bundled_film && is_special(staging, video) {
+            specials.push(video);
+            continue;
+        }
+        // A numbered bonus clip ("NCOP 01") must not be taken for episode 1.
+        if !bundled_film && is_bonus(staging, video) {
+            continue;
+        }
         let (Some(season), Some(episode)) = (parsed.season, parsed.episode) else {
             // Not an episode: a film bundled with the series goes with the films.
-            if let (Some(films_root), true) = (films_root, film_in_pack(staging, video)) {
+            if let (Some(films_root), true) = (films_root, bundled_film) {
                 let film = scanner::parse_movie(video.parent().unwrap_or(staging), video);
                 let title = titled(&film.name, film.year);
                 if !title.is_empty() {
@@ -173,6 +244,9 @@ fn organise_show(files: &[PathBuf], staging: &Path, root: &Path, films_root: Opt
                     }
                     place_subtitles(video, &target, files, &mut filed.films)?;
                 }
+            } else if video.metadata().map(|m| m.len() >= FILM_MIN_BYTES).unwrap_or(false) {
+                // Full-length but neither a numbered episode nor clearly a film: kept with the specials rather than lost.
+                specials.push(video);
             }
             continue;
         };
@@ -183,6 +257,7 @@ fn organise_show(files: &[PathBuf], staging: &Path, root: &Path, films_root: Opt
         }
         place_subtitles(video, &target, files, &mut filed.placed)?;
     }
+    place_specials(&specials, files, &root.join(&show).join("Season 00"), name, &mut filed)?;
     Ok(filed)
 }
 
@@ -285,11 +360,50 @@ mod tests {
         write(&staging.join("Tidewater Complete/Specials/Tidewater OVA 2020.mkv"), 100);
 
         let filed = organise_into(&staging, &root, Some(&films), "show", "Tidewater", Some(2020)).unwrap();
-        assert_eq!(filed.placed.len(), 1);
+        assert_eq!(filed.placed.len(), 2, "the episode and the special");
+        assert!(root.join("Tidewater (2020)/Season 00/Tidewater - S00E01 - Tidewater OVA 2020.mkv").exists());
         assert!(films.join("Tidewater The Long Night (2021)/Tidewater The Long Night (2021).mkv").exists());
         assert!(films.join("Tidewater The Long Night (2021)/Tidewater The Long Night (2021).srt").exists());
         assert_eq!(filed.films.len(), 2, "extras and specials are not films");
+        assert!(!root.join("Tidewater (2020)/Season 00").read_dir().unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("trailer")));
         assert!(!root.join("Tidewater (2020)").join("Tidewater The Long Night (2021).mkv").exists());
+    }
+
+    #[test]
+    fn specials_are_filed_as_season_zero_once() {
+        let (staging, root) = workspace("specials");
+        write(&staging.join("Tidewater/Season 1/Tidewater - 02.mkv"), 100);
+        write(&staging.join("Tidewater/Specials/Tidewater - 02.mkv"), 100);
+        write(&staging.join("Tidewater/Specials/Tidewater - 02.en.srt"), 10);
+        write(&staging.join("Tidewater/Specials/Tidewater S00E05 Reunion.mkv"), 100);
+        write(&staging.join("Tidewater/Specials/Christmas Special.mkv"), 100);
+        write(&staging.join("Tidewater/Specials/NCOP 01.mkv"), 100);
+
+        let first = organise(&staging, &root, "show", "Tidewater", Some(2020)).unwrap().placed;
+        let season = root.join("Tidewater (2020)/Season 00");
+        assert!(root.join("Tidewater (2020)/Season 01/Tidewater - S01E02.mkv").exists());
+        assert!(season.join("Tidewater - S00E02 - Tidewater - 02.mkv").exists());
+        assert!(season.join("Tidewater - S00E02 - Tidewater - 02.en.srt").exists());
+        assert!(season.join("Tidewater - S00E05 - Tidewater S00E05 Reunion.mkv").exists());
+        assert!(season.join("Tidewater - S00E01 - Christmas Special.mkv").exists());
+        assert_eq!(first.len(), 5, "one episode, three specials, one subtitle; the creditless opening is left out");
+        assert!(!root.join("Tidewater (2020)/Season 01/Tidewater - S01E01.mkv").exists(), "a numbered creditless opening is not episode 1");
+
+        let again = organise(&staging, &root, "show", "Tidewater", Some(2020)).unwrap().placed;
+        assert!(again.is_empty(), "filing the same download again adds nothing");
+        assert_eq!(season.read_dir().unwrap().count(), 4);
+    }
+
+    #[test]
+    fn a_long_unnumbered_video_is_kept_with_the_specials() {
+        let (staging, root) = workspace("unnamed");
+        write(&staging.join("Tidewater/Tidewater.S01E01.mkv"), 100);
+        write(&staging.join("Tidewater/Tidewater The Lost Voyage.mkv"), 100);
+        write(&staging.join("Tidewater/clip.mkv"), 20);
+
+        organise(&staging, &root, "show", "Tidewater", Some(2020)).unwrap();
+        assert!(root.join("Tidewater (2020)/Season 00/Tidewater - S00E01 - Tidewater The Lost Voyage.mkv").exists());
+        assert_eq!(root.join("Tidewater (2020)/Season 00").read_dir().unwrap().count(), 1, "a short unnumbered clip is still left out");
     }
 
     #[test]

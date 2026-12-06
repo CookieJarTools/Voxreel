@@ -467,6 +467,7 @@ fn title_page(title: &db::Title, files: &[db::MediaFile]) -> Vec<u8> {
                 }
                 season = file.season;
                 list.push_str(&match season {
+                    Some(0) => "<h2>Specials</h2><ul>".to_string(),
                     Some(number) => format!("<h2>Season {number}</h2><ul>"),
                     None => "<h2>Other</h2><ul>".to_string(),
                 });

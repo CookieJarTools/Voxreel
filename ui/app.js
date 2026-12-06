@@ -1202,11 +1202,14 @@ function genreTile(genre, index, setQuery) {
 /* ---------- Title detail ---------- */
 
 function nextUp(episodes) {
-  return episodes.find((e) => e.progress > 0 && e.progress < 1) ?? episodes.find((e) => !e.watched) ?? episodes[0];
+  // Specials (season 0) are only offered once the numbered episodes are done.
+  const regular = episodes.filter((e) => e.season !== 0);
+  return episodes.find((e) => e.progress > 0 && e.progress < 1) ?? regular.find((e) => !e.watched) ?? episodes.find((e) => !e.watched) ?? regular[0] ?? episodes[0];
 }
 
 function episodeTag(episode) {
-  return episode.number != null ? `S${episode.season} · E${episode.number}` : "";
+  if (episode.number == null) return "";
+  return episode.season === 0 ? `Special ${episode.number}` : `S${episode.season} · E${episode.number}`;
 }
 
 async function playTitle(item, detail, episode) {
@@ -1506,7 +1509,7 @@ const missingCache = new Map();
 
 function episodesSection(item, detail) {
   let missing = missingCache.get(item.id) ?? [];
-  const seasons = [...new Set(detail.episodes.map((e) => e.season))].sort((a, b) => a - b);
+  const seasons = [...new Set(detail.episodes.map((e) => e.season))].sort((a, b) => (a === 0) - (b === 0) || a - b);
   let active = state.route.season ?? nextUp(detail.episodes)?.season ?? seasons[0];
   const chips = h("div", { class: "chips", role: "group", "aria-label": "Season" });
   const list = h("ul", { class: "episodes" });
@@ -1514,7 +1517,7 @@ function episodesSection(item, detail) {
   function draw() {
     chips.replaceChildren(
       ...seasons.map((season) =>
-        h("button", { class: "chip", "aria-pressed": String(season === active), onclick: () => { active = season; state.route.season = season; draw(); } }, `Season ${season}`),
+        h("button", { class: "chip", "aria-pressed": String(season === active), onclick: () => { active = season; state.route.season = season; draw(); } }, season === 0 ? "Specials" : `Season ${season}`),
       ),
     );
     // Shown even for a single season, so a lone season 4 does not read as season 1.
