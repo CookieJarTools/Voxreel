@@ -321,6 +321,7 @@ html.playing:has(.player.idle) .titlebar { opacity: 0; pointer-events: none; }
   opacity: 0; transform: translateY(4px); transition: opacity .25s var(--ease), transform .25s var(--ease);
 }
 .card:is(:hover, .hovered) .card-rate, .card:focus-within .card-rate { opacity: 1; transform: none; }
+.card-hide ~ .card-rate { right: 48px; }
 .card.previewing .card-rate { opacity: 0; pointer-events: none; }
 .card-rate-btn { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: #fff; cursor: pointer; transition: background-color .2s var(--ease), color .2s var(--ease), transform .2s var(--ease); }
 .card-rate-btn .icon { width: 15px; height: 15px; }

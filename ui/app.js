@@ -489,7 +489,7 @@ function card(item) {
  * place rather than redrawing the page under the pointer.
  */
 function cardRating(item) {
-  if (!item.inLibrary) return null;
+  if (!item.inLibrary && !item.tmdbId) return null;
   const group = h("span", { class: "card-rate", role: "group", "aria-label": `Rate ${item.title}` });
   const draw = () =>
     group.replaceChildren(
@@ -499,7 +499,7 @@ function cardRating(item) {
           event.preventDefault();
           const next = item.myRating === choice.value ? 0 : choice.value;
           try {
-            await api.setRating(item.id, next);
+            await api.rate(item, next);
           } catch (error) {
             toast(String(error));
             return;
@@ -1296,7 +1296,7 @@ const RATINGS = [
 
 async function rate(item, value) {
   const next = item.myRating === value ? 0 : value;
-  await api.setRating(item.id, next);
+  await api.rate(item, next);
   item.myRating = next;
   if (isApp) await loadLibrary();
   render({ keepScroll: true });
@@ -1509,7 +1509,7 @@ function detailActions(item, detail) {
   // and any download in progress as its own block underneath.
   const notForMe = isApp && !item.inLibrary && item.tmdbId &&
     h("button", { class: "btn glass", onclick: () => notInterested(item) }, "Not interested");
-  const buttons = [play, find, getNew, more, auto, list, watched, notForMe, item.inLibrary && ratingButtons(item)].filter(Boolean);
+  const buttons = [play, find, getNew, more, auto, list, watched, notForMe, (item.inLibrary || item.tmdbId) && ratingButtons(item)].filter(Boolean);
   return h(
     "div",
     { class: "detail-actions", id: "detail-actions" },

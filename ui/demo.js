@@ -167,6 +167,9 @@ export const demo = {
     catalogue.get(id).favourite = on;
   },
 
+  async rate(item, rating) {
+    return this.setRating(item.id, rating);
+  },
   async setRating(id, rating) {
     catalogue.get(id).myRating = rating;
   },

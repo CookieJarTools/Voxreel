@@ -85,8 +85,17 @@ const MATCH_ACCLAIM_TO = 9;
 
 /** The viewer's liking per genre, fetched once and again after anything is rated. */
 let taste = null;
+/** Ratings given to titles outside the library, by "kind:tmdb id". */
+const onlineRatings = new Map();
 function loadTaste() {
-  if (invoke) invoke("taste").then((found) => (taste = found)).catch(() => {});
+  if (!invoke) return;
+  invoke("taste").then((found) => (taste = found)).catch(() => {});
+  invoke("online_ratings")
+    .then((found) => {
+      onlineRatings.clear();
+      for (const rated of found) onlineRatings.set(`${rated.kind}:${rated.tmdb_id}`, rated.rating);
+    })
+    .catch(() => {});
 }
 loadTaste();
 
@@ -122,6 +131,8 @@ function fromOnline(found) {
     kind: found.kind === "show" ? "Series" : "Film",
     year: found.year,
     coming: comingText(found.date),
+    myRating: onlineRatings.get(`${found.kind}:${found.tmdb_id}`) ?? 0,
+    genreIds: found.genres ?? [],
     match: matchFor(found) || undefined,
     genre: "",
     genres: [],
@@ -197,8 +208,13 @@ const app = {
   },
 
   setList: (id, on) => invoke("set_favourite", { id, favourite: on }),
-  setRating: async (id, rating) => {
-    await invoke("set_rating", { id, rating });
+  /** Rates a title, whether or not the library has it. */
+  rate: async (item, rating) => {
+    if (item.inLibrary) await invoke("set_rating", { id: item.id, rating });
+    else {
+      const rated = { kind: backendKind(item), tmdb_id: item.tmdbId, rating, anime: Boolean(item.anime), genres: item.genreIds ?? [] };
+      await invoke("rate_online", { rated, name: item.title });
+    }
     loadTaste();
   },
 

@@ -618,7 +618,7 @@ async fn discover(app: AppHandle) -> Result<Vec<DiscoverRow>, String> {
             let mut rows = vec![DiscoverRow {
                 heading: "New series".to_string(),
                 kind: "show",
-                items: new_series(&key, &titles).await.into_iter().map(|found| DiscoverItem { key: format!("tmdb:{}:{}", found.kind, found.tmdb_id), found }).collect(),
+                items: new_series(&key, &titles, &with_db(&app.state::<AppState>(), db::online_ratings).unwrap_or_default()).await.into_iter().map(|found| DiscoverItem { key: format!("tmdb:{}:{}", found.kind, found.tmdb_id), found }).collect(),
             }];
             for task in tasks {
                 rows.push(task.await.map_err(text)?);
@@ -725,6 +725,17 @@ fn series_genre(name: &str) -> Option<i64> {
     TV_GENRES.iter().find(|(_, genre)| *genre == same).map(|(id, _)| *id)
 }
 
+/// Film genre ids that mean the same as a series genre.
+fn film_genre_as_series(id: i64) -> i64 {
+    match id {
+        28 | 12 => 10759,
+        878 | 14 => 10765,
+        10752 => 10768,
+        53 => 9648,
+        other => other,
+    }
+}
+
 /// What the library says the user likes, as a weight from 0 to 1 per genre.
 struct Taste {
     weights: HashMap<i64, f64>,
@@ -733,8 +744,21 @@ struct Taste {
 impl Taste {
     /// Built from anime only, or from everything else: liking anime says
     /// little about wanting cartoons, and the other way round.
-    fn of(titles: &[db::Title], anime: bool) -> Self {
+    fn of(titles: &[db::Title], rated: &[db::OnlineRating], anime: bool) -> Self {
         let mut weights: HashMap<i64, f64> = HashMap::new();
+        // Titles rated without being in the library count as much as the rating alone would there.
+        for rating in rated.iter().filter(|rating| rating.anime == anime) {
+            let weight = match rating.rating {
+                2 => 4.0,
+                1 => 3.0,
+                r if r < 0 => -1.0,
+                _ => continue,
+            };
+            let mut seen = std::collections::HashSet::new();
+            for genre in rating.genres.iter().map(|id| film_genre_as_series(*id)).filter(|genre| seen.insert(*genre)) {
+                *weights.entry(genre).or_insert(0.0) += weight;
+            }
+        }
         for title in titles.iter().filter(|title| title.anime == anime) {
             // Having it counts a little; rating, listing or watching it counts more.
             let weight = if title.my_rating < 0 { -1.0 } else { 1.0 + taste_weight(title) };
@@ -788,7 +812,8 @@ struct TasteWeights {
 #[tauri::command]
 fn taste(state: tauri::State<AppState>) -> Result<TasteWeights, String> {
     let titles = with_db(&state, db::titles)?;
-    Ok(TasteWeights { usual: Taste::of(&titles, false).weights, anime: Taste::of(&titles, true).weights })
+    let rated = with_db(&state, db::online_ratings)?;
+    Ok(TasteWeights { usual: Taste::of(&titles, &rated, false).weights, anime: Taste::of(&titles, &rated, true).weights })
 }
 
 /// From this fit up a series counts as the viewer's kind of thing.
@@ -876,7 +901,7 @@ const NEW_SERIES_VOTES: i64 = 10;
 const NEW_SERIES_RATING: f64 = 6.0;
 
 /// Series that started in the last couple of months, best fit for this library first.
-async fn new_series(key: &str, titles: &[db::Title]) -> Vec<tmdb::Found> {
+async fn new_series(key: &str, titles: &[db::Title], rated: &[db::OnlineRating]) -> Vec<tmdb::Found> {
     let tasks: Vec<_> = (1..=3)
         .map(|page| {
             let key = key.to_string();
@@ -894,7 +919,7 @@ async fn new_series(key: &str, titles: &[db::Title]) -> Vec<tmdb::Found> {
     for task in tasks {
         listed.extend(task.await.unwrap_or_default());
     }
-    let (usual, anime) = (Taste::of(titles, false), Taste::of(titles, true));
+    let (usual, anime) = (Taste::of(titles, rated, false), Taste::of(titles, rated, true));
     let total = listed.len().max(1) as f64;
     let mut seen = std::collections::HashSet::new();
     let mut scored: Vec<(f64, tmdb::Found)> = listed
@@ -925,6 +950,19 @@ fn hide_title(state: State<AppState>, kind: String, tmdb_id: i64, name: String, 
     // The suggestions were worked out with it still in.
     *state.suggestions.lock().map_err(text)? = None;
     Ok(())
+}
+
+/// Rates a title that is not in the library; 0 clears the rating.
+#[tauri::command]
+fn rate_online(state: State<AppState>, rated: db::OnlineRating, name: String) -> Result<(), String> {
+    with_db(&state, |conn| db::set_online_rating(conn, &rated, &name))?;
+    *state.suggestions.lock().map_err(text)? = None;
+    Ok(())
+}
+
+#[tauri::command]
+fn online_ratings(state: State<AppState>) -> Result<Vec<db::OnlineRating>, String> {
+    with_db(&state, db::online_ratings)
 }
 
 #[tauri::command]
@@ -998,7 +1036,8 @@ async fn all_new_releases(app: AppHandle) -> Result<Vec<ReleaseRow>, String> {
                     let followed = with_db(&app.state::<AppState>(), db::wanted).unwrap_or_default();
                     let owned = titles.iter().filter(|title| title.kind == "show").filter_map(|title| title.tmdb_id).chain(followed.iter().filter(|wanted| wanted.kind == "show").map(|wanted| wanted.tmdb_id)).collect();
                     let anime = kind == "anime";
-                    aired_for_taste(&key, anime, &Taste::of(&titles, anime), &owned).await
+                    let rated = with_db(&app.state::<AppState>(), db::online_ratings).unwrap_or_default();
+                    aired_for_taste(&key, anime, &Taste::of(&titles, &rated, anime), &owned).await
                 } else {
                     tmdb::listing(&reqwest::Client::new(), &key, fetch_kind, path, &query).await.unwrap_or_default()
                 };
@@ -1624,6 +1663,8 @@ pub fn run() {
             new_releases,
             hide_title,
             hidden_count,
+            rate_online,
+            online_ratings,
             taste,
             unhide_all,
             extras::collection,

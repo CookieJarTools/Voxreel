@@ -79,6 +79,16 @@ CREATE TABLE IF NOT EXISTS hidden (
     at      INTEGER NOT NULL,
     PRIMARY KEY (kind, tmdb_id)
 );
+CREATE TABLE IF NOT EXISTS online_ratings (
+    kind    TEXT NOT NULL,
+    tmdb_id INTEGER NOT NULL,
+    rating  INTEGER NOT NULL,
+    anime   INTEGER NOT NULL DEFAULT 0,
+    genres  TEXT NOT NULL DEFAULT '',
+    name    TEXT NOT NULL DEFAULT '',
+    at      INTEGER NOT NULL,
+    PRIMARY KEY (kind, tmdb_id)
+);
 CREATE TABLE IF NOT EXISTS auto_fetched (
     key     TEXT NOT NULL,
     season  INTEGER NOT NULL,
@@ -722,6 +732,49 @@ pub fn set_hidden(conn: &Connection, kind: &str, tmdb_id: i64, name: &str, hide:
     } else {
         conn.execute("DELETE FROM hidden WHERE kind = ?1 AND tmdb_id = ?2", params![kind, tmdb_id])?;
     }
+    Ok(())
+}
+
+/// A rating given to a title that is not in the library, with the genres it
+/// had then so it can still shape the taste profile.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct OnlineRating {
+    pub kind: String,
+    pub tmdb_id: i64,
+    pub rating: i64,
+    pub anime: bool,
+    /// TMDB genre ids, in the numbering of the title's own kind.
+    pub genres: Vec<i64>,
+}
+
+/// Ratings of titles outside the library. Any whose title has since been
+/// added is first handed over to that library title, unless it has its own.
+pub fn online_ratings(conn: &Connection) -> rusqlite::Result<Vec<OnlineRating>> {
+    conn.execute(
+        "UPDATE titles SET my_rating = (SELECT rating FROM online_ratings o WHERE o.kind = titles.kind AND o.tmdb_id = titles.tmdb_id)
+         WHERE my_rating = 0 AND EXISTS (SELECT 1 FROM online_ratings o WHERE o.kind = titles.kind AND o.tmdb_id = titles.tmdb_id)",
+        [],
+    )?;
+    conn.execute("DELETE FROM online_ratings WHERE EXISTS (SELECT 1 FROM titles t WHERE t.kind = online_ratings.kind AND t.tmdb_id = online_ratings.tmdb_id)", [])?;
+    let mut statement = conn.prepare("SELECT kind, tmdb_id, rating, anime, genres FROM online_ratings")?;
+    let rows = statement.query_map([], |r| {
+        let genres: String = r.get(4)?;
+        Ok(OnlineRating { kind: r.get(0)?, tmdb_id: r.get(1)?, rating: r.get(2)?, anime: r.get::<_, i64>(3)? != 0, genres: genres.split(',').filter_map(|id| id.parse().ok()).collect() })
+    })?;
+    rows.collect()
+}
+
+/// Sets, or with 0 clears, the rating of a title outside the library.
+pub fn set_online_rating(conn: &Connection, rated: &OnlineRating, name: &str) -> rusqlite::Result<()> {
+    if rated.rating == 0 {
+        conn.execute("DELETE FROM online_ratings WHERE kind = ?1 AND tmdb_id = ?2", params![rated.kind, rated.tmdb_id])?;
+        return Ok(());
+    }
+    let genres = rated.genres.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    conn.execute(
+        "INSERT OR REPLACE INTO online_ratings (kind, tmdb_id, rating, anime, genres, name, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![rated.kind, rated.tmdb_id, rated.rating.clamp(-1, 2), rated.anime as i64, genres, name, now()],
+    )?;
     Ok(())
 }
 
