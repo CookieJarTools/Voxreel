@@ -828,6 +828,10 @@ pub fn watchlist(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     rows.collect()
 }
 
+pub fn on_watchlist(conn: &Connection, kind: &str, tmdb_id: i64) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT COUNT(*) FROM watchlist WHERE kind = ?1 AND tmdb_id = ?2", params![kind, tmdb_id], |r| Ok(r.get::<_, i64>(0)? > 0))
+}
+
 pub fn set_watchlist(conn: &Connection, kind: &str, tmdb_id: i64, found: &str, on: bool) -> rusqlite::Result<()> {
     if on {
         conn.execute("INSERT OR IGNORE INTO watchlist (kind, tmdb_id, found, at) VALUES (?1, ?2, ?3, ?4)", params![kind, tmdb_id, found, now()])?;

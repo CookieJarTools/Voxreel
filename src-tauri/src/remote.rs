@@ -496,7 +496,13 @@ fn title_page(title: &db::Title, files: &[db::MediaFile]) -> Vec<u8> {
         ("movie", _) => "films",
         _ => "shows",
     };
-    let body = format!("<div class=\"hero\"{backdrop}><h1>{}</h1></div><p class=\"facts\">{}</p>{play}<p class=\"note\">{}</p>{list}{}", escape(&title.name), facts.join(" · "), escape(&title.overview), online::get_more_link(title));
+    let want = format!(
+        "<form method=\"post\" action=\"/want\" style=\"margin-top:12px\"><input type=\"hidden\" name=\"t\" value=\"{}\"><input type=\"hidden\" name=\"on\" value=\"{}\">{}</form>",
+        title.id,
+        if title.favourite { 0 } else { 1 },
+        online::want_button(title.favourite)
+    );
+    let body = format!("<div class=\"hero\"{backdrop}><h1>{}</h1></div><p class=\"facts\">{}</p>{play}{want}<p class=\"note\">{}</p>{list}{}", escape(&title.name), facts.join(" · "), escape(&title.overview), online::get_more_link(title));
     page(&title.name, Some(section), "", &body)
 }
 
@@ -607,6 +613,7 @@ async fn serve(app: &AppHandle, mut stream: TcpStream) -> std::io::Result<()> {
         ("POST", "get") => Some(online::get(app, &request.query).await),
         ("POST", "dl") => Some(online::download_action(app, &request.query).await),
         ("POST", "hide") => Some(online::hide(app, &request.query)),
+        ("POST", "want") => Some(online::want(app, &request.query).await),
         ("POST", _) => return send(&mut stream, "404 Not Found", "text/plain", "", b"Not found").await,
         _ => None,
     };

@@ -150,8 +150,20 @@ pub async fn online_title(app: &AppHandle, kind: &str, id: i64, fallback: &str) 
             escape(&meta.name)
         )
     };
+    // A title already in the library is listed from its own page there.
+    let want = if owned.is_some() {
+        String::new()
+    } else {
+        let listed = with_db(app, |conn| db::on_watchlist(conn, kind, id)).unwrap_or(false);
+        format!(
+            "<form method=\"post\" action=\"/want\"><input type=\"hidden\" name=\"kind\" value=\"{kind}\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><input type=\"hidden\" name=\"n\" value=\"{}\"><input type=\"hidden\" name=\"on\" value=\"{}\">{}</form>",
+            escape(&meta.name),
+            if listed { 0 } else { 1 },
+            want_button(listed)
+        )
+    };
     let body = format!(
-        "<div class=\"hero\"{backdrop}><h1>{}</h1></div><p class=\"facts\">{}</p>{in_library}<p class=\"note\">{}</p>{actions}{wave}{WAIT_SCRIPT}",
+        "<div class=\"hero\"{backdrop}><h1>{}</h1></div><p class=\"facts\">{}</p>{in_library}<p class=\"note\">{}</p>{want}{actions}{wave}{WAIT_SCRIPT}",
         escape(&meta.name),
         facts.join(" · "),
         escape(&meta.overview)
@@ -391,6 +403,52 @@ pub fn hide(app: &AppHandle, form: &HashMap<String, String>) -> Reply {
     match crate::hide_title(tauri::Manager::state(app), kind.to_string(), id, name, true) {
         Ok(()) => go("/discover"),
         Err(error) => problem("That did not work", &error, "/discover"),
+    }
+}
+
+/// The button that puts a title on the want-to-watch list or takes it off.
+pub(crate) fn want_button(listed: bool) -> String {
+    format!(
+        "<button class=\"btn small quiet\" style=\"margin:0 0 16px\" aria-pressed=\"{listed}\">{}</button>",
+        if listed { "✓ On Want to watch" } else { "+ Want to watch" }
+    )
+}
+
+/// Adds a title to the want-to-watch list or takes it off: a library title by
+/// its own id, any other by its catalogue id (its details are looked up again
+/// so the list on the computer can show it properly).
+pub async fn want(app: &AppHandle, form: &HashMap<String, String>) -> Reply {
+    let on = form.get("on").map(String::as_str) == Some("1");
+    if let Some(title_id) = form.get("t").and_then(|id| id.parse::<i64>().ok()) {
+        let back = format!("/t/{title_id}");
+        return match with_db(app, |conn| db::set_favourite(conn, title_id, on)) {
+            Some(()) => go(&back),
+            None => problem("That did not work", "The list could not be changed.", &back),
+        };
+    }
+    let kind = if form.get("kind").map(String::as_str) == Some("show") { "show" } else { "movie" };
+    let Some(id) = form.get("id").and_then(|id| id.parse::<i64>().ok()).filter(|id| *id > 0) else {
+        return problem("That did not work", "The title was not named.", "/discover");
+    };
+    let name = form.get("n").cloned().unwrap_or_default();
+    let back = format!("/d/{kind}/{id}?n={}", encode(&name));
+    let found = if on {
+        let key = with_db(app, |conn| db::setting(conn, "tmdb_key")).flatten().unwrap_or_default();
+        let Ok(meta) = tmdb::by_id(&reqwest::Client::new(), &key, kind, id, &name).await else {
+            return problem("That did not work", "The film and show catalogue did not answer. Check the computer's connection and try again.", &back);
+        };
+        let anime = tmdb::is_anime(meta.genres.iter().any(|genre| genre == "Animation"), Some(meta.language.as_str()));
+        serde_json::json!({
+            "key": format!("tmdb:{kind}:{id}"), "tmdb_id": id, "kind": kind, "name": meta.name, "year": meta.year, "date": null, "genres": [],
+            "overview": meta.overview, "poster": meta.poster, "backdrop": meta.backdrop, "rating": meta.rating, "anime": anime,
+        })
+        .to_string()
+    } else {
+        String::new()
+    };
+    match with_db(app, |conn| db::set_watchlist(conn, kind, id, &found, on)) {
+        Some(()) => go(&back),
+        None => problem("That did not work", "The list could not be changed.", &back),
     }
 }
 
