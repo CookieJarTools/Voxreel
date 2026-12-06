@@ -16,6 +16,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(3);
 const HEAD_LIMIT: usize = 16 * 1024;
 const CHUNK: usize = 256 * 1024;
 const IMAGE_BASE: &str = "https://image.tmdb.org/t/p/w342";
+const HTML: &str = "text/html; charset=utf-8";
 
 fn setting(app: &AppHandle, key: &str) -> Option<String> {
     let state = app.state::<AppState>();
@@ -200,14 +201,249 @@ async fn send(stream: &mut TcpStream, status: &str, kind: &str, extra: &str, bod
     stream.write_all(body).await
 }
 
-const STYLE: &str = "body{margin:0;background:#0b0b0e;color:#f2f0eb;font:16px system-ui,sans-serif}a{color:inherit;text-decoration:none}header{padding:16px 20px;font-weight:700;font-size:20px;border-bottom:1px solid #26262c}header a{color:#e0a030}main{padding:20px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:14px}.grid img,.grid .none{width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px;background:#1b1b21;display:block}.grid span{display:block;margin-top:6px;font-size:14px}ul{list-style:none;padding:0;margin:0}li a{display:block;padding:14px 4px;border-bottom:1px solid #26262c}li small{color:#9a978f;margin-left:8px}video{width:100%;max-height:80vh;background:#000}h1{font-size:22px}p{color:#b9b6ae}input{font:inherit;padding:10px;border-radius:8px;border:1px solid #3a3a42;background:#16161b;color:inherit;width:8em}button{font:inherit;padding:10px 16px;border-radius:8px;border:0;background:#e0a030;color:#101014;font-weight:700}";
+const STYLE: &str = "\
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}\
+body{margin:0;background:#0b0b0e;color:#f2f0eb;font:16px/1.45 system-ui,sans-serif;padding-bottom:calc(64px + env(safe-area-inset-bottom))}\
+a{color:inherit;text-decoration:none}h1,h2,p{margin:0}\
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;padding:10px 16px;background:rgba(11,11,14,.94);border-bottom:1px solid #26262c}\
+.brand{font-weight:800;font-size:19px;color:#e0a030;flex:none}\
+.find{flex:1;display:flex;min-width:0}\
+.find input{flex:1;min-width:0;height:44px;padding:0 14px;font:inherit;color:inherit;background:#16161b;border:1px solid #3a3a42;border-radius:22px}\
+.find input:focus-visible,.pin input:focus-visible{outline:2px solid #e0a030;outline-offset:1px}\
+.tabs{position:fixed;left:0;right:0;bottom:0;z-index:5;display:flex;background:rgba(16,16,20,.97);border-top:1px solid #26262c;padding-bottom:env(safe-area-inset-bottom)}\
+.tabs a{flex:1;min-height:56px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12px;font-weight:600;color:#9a978f}\
+.tabs a[aria-current]{color:#e0a030}.tabs svg{width:22px;height:22px;fill:currentColor}\
+main{padding:16px}\
+h1{font-size:24px;line-height:1.2;margin-bottom:12px}\
+h2{font-size:18px;display:flex;align-items:baseline;justify-content:space-between;margin:24px 0 10px}h2:first-child{margin-top:4px}\
+h2 a{font-size:14px;font-weight:600;color:#e0a030;padding:8px 0 8px 12px}\
+.muted{color:#9a978f}.note{color:#b9b6ae;margin:12px 0}\
+.row{display:flex;gap:12px;overflow-x:auto;margin:0 -16px;padding:0 16px 4px;scroll-snap-type:x proximity;scrollbar-width:none}.row::-webkit-scrollbar{display:none}\
+.row .card{flex:none;width:122px;scroll-snap-align:start}.row .wide{width:230px}\
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:14px 12px}\
+.card{display:block;min-width:0}\
+.art{position:relative;display:block;aspect-ratio:2/3;border-radius:8px;overflow:hidden;background:#1b1b21}.wide .art{aspect-ratio:16/9}\
+.art img{width:100%;height:100%;object-fit:cover;display:block}\
+.art b{position:absolute;inset:0;display:grid;place-items:center;padding:8px;text-align:center;font-size:13px;color:#9a978f}\
+.bar{position:absolute;left:0;right:0;bottom:0;height:4px;background:rgba(255,255,255,.25)}.bar i{display:block;height:100%;background:#e0a030}\
+.name{display:block;margin-top:6px;font-size:14px;font-weight:600;line-height:1.3;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}\
+.sub{display:block;font-size:12px;color:#9a978f}\
+.chips{display:flex;gap:8px;overflow-x:auto;margin:0 -16px 16px;padding:0 16px;scrollbar-width:none}.chips::-webkit-scrollbar{display:none}\
+.chips a{flex:none;display:flex;align-items:center;min-height:44px;padding:0 16px;border-radius:22px;border:1px solid #3a3a42;font-size:14px;font-weight:600;color:#d9d6d0;white-space:nowrap}\
+.chips a[aria-current]{background:#e0a030;border-color:#e0a030;color:#101014}\
+.hero{position:relative;margin:-16px -16px 16px;min-height:200px;display:flex;align-items:flex-end;padding:16px;background:#16161b center/cover}\
+.hero:before{content:'';position:absolute;inset:0;background:linear-gradient(180deg,rgba(11,11,14,.1),#0b0b0e)}.hero>*{position:relative}.hero h1{margin:0;font-size:28px}\
+.facts{font-size:14px;color:#b9b6ae;margin-bottom:12px}\
+.btn{display:flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:0 20px;border-radius:10px;border:0;background:#e0a030;color:#101014;font:inherit;font-weight:700;margin:16px 0}\
+.btn svg{width:18px;height:18px;fill:currentColor}\
+ul{list-style:none;padding:0;margin:0}\
+li a{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:52px;padding:8px 2px;border-bottom:1px solid #26262c}\
+li small{flex:none;font-size:12px;color:#9a978f}li small.on{color:#e0a030}\
+video{display:block;width:calc(100% + 32px);margin:0 -16px 12px;max-height:75vh;background:#000}\
+.back{display:inline-flex;align-items:center;min-height:44px;color:#e0a030;font-weight:600}\
+.pin{display:flex;gap:10px;margin-top:16px}.pin input{width:9em;height:48px;padding:0 14px;font:inherit;color:inherit;background:#16161b;border:1px solid #3a3a42;border-radius:10px}.pin .btn{margin:0}\
+@media(min-width:700px){body{padding-bottom:0}.tabs{position:static;border:0;background:none;padding:0;order:2;flex:none}.tabs a{flex:none;flex-direction:row;min-height:44px;padding:0 14px;font-size:15px;gap:8px}.tabs svg{display:none}.top{flex-wrap:wrap}.find{order:3;max-width:320px;margin-left:auto}main{padding:24px;max-width:1200px;margin:0 auto}.hero{margin:-24px -24px 20px;min-height:300px;padding:24px}.grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}.row .card{width:150px}.row .wide{width:280px}.row,.chips{margin-left:0;margin-right:0;padding-left:0;padding-right:0}video{width:100%;margin:0 0 12px}}\
+@media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}";
 
-fn page(title: &str, body: &str) -> Vec<u8> {
+const TABS: [(&str, &str, &str, &str); 5] = [
+    ("home", "/", "Home", "M12 3 3 11h2v9h5v-6h4v6h5v-9h2z"),
+    ("films", "/films", "Films", "M4 4h16v16H4zM6 6v2h2V6zm10 0v2h2V6zM6 11v2h2v-2zm10 0v2h2v-2zM6 16v2h2v-2zm10 0v2h2v-2zM10 6v12h4V6z"),
+    ("shows", "/shows", "Shows", "M3 5h18v12H3zm2 2v8h14V7zm3 12h8v2H8z"),
+    ("anime", "/anime", "Anime", "M12 2l2.6 6.3 6.8.5-5.2 4.4 1.6 6.6L12 16.3 6.2 19.8l1.6-6.6L2.6 8.8l6.8-.5z"),
+    ("search", "/search", "Search", "M10 3a7 7 0 0 1 5.6 11.2l5 5-1.4 1.4-5-5A7 7 0 1 1 10 3zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10z"),
+];
+
+/// A whole page. `active` names the tab to mark; pages before the PIN is
+/// given pass `None` and get no navigation at all.
+fn page(title: &str, active: Option<&str>, search: &str, body: &str) -> Vec<u8> {
+    let chrome = match active {
+        None => "<header class=\"top\"><span class=\"brand\">Voxreel</span></header>".to_string(),
+        Some(active) => {
+            let tabs: String = TABS
+                .iter()
+                .map(|(key, link, label, icon)| {
+                    let current = if *key == active { " aria-current=\"page\"" } else { "" };
+                    format!("<a href=\"{link}\"{current}><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"{icon}\"/></svg>{label}</a>")
+                })
+                .collect();
+            format!(
+                "<header class=\"top\"><a class=\"brand\" href=\"/\">Voxreel</a><form class=\"find\" action=\"/search\" role=\"search\"><input type=\"search\" name=\"q\" value=\"{}\" placeholder=\"Search your library\" aria-label=\"Search your library\" autocomplete=\"off\" enterkeyhint=\"search\"></form><nav class=\"tabs\" aria-label=\"Sections\">{tabs}</nav></header>",
+                escape(search)
+            )
+        }
+    };
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"mobile-web-app-capable\" content=\"yes\"><meta name=\"apple-mobile-web-app-capable\" content=\"yes\"><meta name=\"apple-mobile-web-app-title\" content=\"Voxreel\"><meta name=\"theme-color\" content=\"#0b0b0e\"><title>{} · Voxreel</title><style>{STYLE}</style></head><body><header><a href=\"/\">Voxreel</a></header><main>{body}</main></body></html>",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><meta name=\"mobile-web-app-capable\" content=\"yes\"><meta name=\"apple-mobile-web-app-capable\" content=\"yes\"><meta name=\"apple-mobile-web-app-title\" content=\"Voxreel\"><meta name=\"theme-color\" content=\"#0b0b0e\"><title>{} · Voxreel</title><style>{STYLE}</style></head><body>{chrome}<main>{body}</main></body></html>",
         escape(title)
     )
     .into_bytes()
+}
+
+fn art(path: Option<&str>, name: &str, progress: Option<f64>) -> String {
+    let picture = match path {
+        Some(path) => format!("<img loading=\"lazy\" alt=\"\" src=\"{IMAGE_BASE}{}\">", escape(path)),
+        None => format!("<b>{}</b>", escape(name)),
+    };
+    let bar = progress.map(|done| format!("<span class=\"bar\"><i style=\"width:{:.0}%\"></i></span>", (done * 100.0).clamp(2.0, 100.0))).unwrap_or_default();
+    format!("<span class=\"art\">{picture}{bar}</span>")
+}
+
+fn card(title: &db::Title) -> String {
+    let left = title.file_count - title.watched_count;
+    let sub = match (title.kind.as_str(), title.year) {
+        ("show", _) if left > 0 && title.watched_count > 0 => format!("{left} left to watch"),
+        (_, Some(year)) => year.to_string(),
+        _ => String::new(),
+    };
+    format!("<a class=\"card\" href=\"/t/{}\">{}<span class=\"name\">{}</span><span class=\"sub\">{sub}</span></a>", title.id, art(title.poster.as_deref(), &title.name, None), escape(&title.name))
+}
+
+fn episode_label(file: &db::MediaFile) -> String {
+    match (file.season, file.episode) {
+        (Some(season), Some(episode)) => format!("S{season} · E{episode}"),
+        _ => String::new(),
+    }
+}
+
+fn resume_card(resume: &db::Resume) -> String {
+    let done = if resume.file.duration > 0.0 { resume.file.position / resume.file.duration } else { 0.0 };
+    let picture = resume.title.backdrop.as_deref().or(resume.title.poster.as_deref());
+    format!(
+        "<a class=\"card wide\" href=\"/v/{}\">{}<span class=\"name\">{}</span><span class=\"sub\">{}</span></a>",
+        resume.file.id,
+        art(picture, &resume.title.name, Some(done)),
+        escape(&resume.title.name),
+        episode_label(&resume.file)
+    )
+}
+
+fn shelf(heading: &str, more: Option<&str>, cards: String) -> String {
+    if cards.is_empty() {
+        return String::new();
+    }
+    let link = more.map(|link| format!("<a href=\"{link}\">See all</a>")).unwrap_or_default();
+    format!("<h2>{heading}{link}</h2><div class=\"row\">{cards}</div>")
+}
+
+fn grid(titles: &[&db::Title], empty: &str) -> String {
+    if titles.is_empty() {
+        return format!("<p class=\"note\">{empty}</p>");
+    }
+    format!("<div class=\"grid\">{}</div>", titles.iter().map(|title| card(title)).collect::<String>())
+}
+
+/// For an address: keeps letters, digits and a few safe marks, escapes the rest.
+fn encode(text: &str) -> String {
+    text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect()
+}
+
+/// One section of the library, with its categories along the top.
+fn section(titles: &[db::Title], key: &str, heading: &str, chosen: Option<&str>) -> Vec<u8> {
+    let inside: Vec<&db::Title> = titles
+        .iter()
+        .filter(|title| match key {
+            "films" => title.kind == "movie",
+            "shows" => title.kind == "show",
+            _ => title.anime,
+        })
+        .collect();
+    let mut genres: Vec<&str> = inside.iter().flat_map(|title| title.genres.iter().map(String::as_str)).collect();
+    genres.sort_unstable();
+    genres.dedup();
+    let chosen = chosen.filter(|genre| genres.contains(genre));
+    let chip = |label: &str, link: String, on: bool| format!("<a href=\"{link}\"{}>{}</a>", if on { " aria-current=\"true\"" } else { "" }, escape(label));
+    let chips: String = std::iter::once(chip("All", format!("/{key}"), chosen.is_none()))
+        .chain(genres.iter().map(|genre| chip(genre, format!("/{key}?g={}", encode(genre)), chosen == Some(*genre))))
+        .collect();
+    let shown: Vec<&db::Title> = inside.into_iter().filter(|title| chosen.is_none_or(|genre| title.genres.iter().any(|own| own == genre))).collect();
+    let chips = if genres.is_empty() { String::new() } else { format!("<nav class=\"chips\" aria-label=\"Categories\">{chips}</nav>") };
+    let body = format!("<h1>{heading}</h1>{chips}{}", grid(&shown, &format!("No {} in your library yet.", heading.to_lowercase())));
+    page(heading, Some(key), "", &body)
+}
+
+fn home(app: &AppHandle, titles: &[db::Title]) -> Vec<u8> {
+    if titles.is_empty() {
+        return page("Home", Some("home"), "", "<p class=\"note\">The library is empty. Add films and shows in Voxreel on the computer.</p>");
+    }
+    let resumes = with_db(app, db::continue_watching).unwrap_or_default();
+    let unfinished: String = resumes.iter().filter(|resume| !resume.file.watched).take(12).map(resume_card).collect();
+    let mut recent: Vec<&db::Title> = titles.iter().collect();
+    recent.sort_by_key(|title| std::cmp::Reverse(title.added_at));
+    let cards = |keep: &dyn Fn(&db::Title) -> bool| titles.iter().filter(|title| keep(title)).take(20).map(card).collect::<String>();
+    let body = [
+        shelf("Continue watching", None, unfinished),
+        shelf("Recently added", None, recent.iter().take(12).map(|title| card(title)).collect()),
+        shelf("My list", None, cards(&|title| title.favourite)),
+        shelf("Films", Some("/films"), cards(&|title| title.kind == "movie")),
+        shelf("Shows", Some("/shows"), cards(&|title| title.kind == "show")),
+        shelf("Anime", Some("/anime"), cards(&|title| title.anime)),
+    ]
+    .concat();
+    page("Home", Some("home"), "", &body)
+}
+
+fn search(titles: &[db::Title], query: &str) -> Vec<u8> {
+    let wanted = query.trim().to_lowercase();
+    let body = if wanted.is_empty() {
+        "<h1>Search</h1><p class=\"note\">Type a title in the box above.</p>".to_string()
+    } else {
+        let mut found: Vec<&db::Title> = titles.iter().filter(|title| title.name.to_lowercase().contains(&wanted)).collect();
+        // Names that start with what was typed come first.
+        found.sort_by_key(|title| !title.name.to_lowercase().starts_with(&wanted));
+        format!("<h1>Results for “{}”</h1>{}", escape(query.trim()), grid(&found, "Nothing in your library matches that. Check the spelling, or look for it in Voxreel on the computer."))
+    };
+    page("Search", Some("search"), query, &body)
+}
+
+const PLAY_ICON: &str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M7 4v16l13-8z\"/></svg>";
+
+fn title_page(title: &db::Title, files: &[db::MediaFile]) -> Vec<u8> {
+    let backdrop = title.backdrop.as_deref().or(title.poster.as_deref()).map(|path| format!(" style=\"background-image:url({IMAGE_BASE}{})\"", escape(path))).unwrap_or_default();
+    let mut facts: Vec<String> = title.year.map(|year| year.to_string()).into_iter().collect();
+    if title.kind == "show" {
+        facts.push(format!("{} of {} watched", title.watched_count, title.file_count));
+    }
+    facts.extend(title.genres.iter().take(3).map(|genre| escape(genre)));
+    // What to play next: the one in progress, else the first not yet watched.
+    let next = files.iter().find(|file| !file.watched && file.position > 0.0).or_else(|| files.iter().find(|file| !file.watched)).or(files.first());
+    let play = next
+        .map(|file| {
+            let verb = if file.position > 0.0 && !file.watched { "Resume" } else { "Play" };
+            let which = episode_label(file);
+            format!("<a class=\"btn\" href=\"/v/{}\">{PLAY_ICON}{verb}{}</a>", file.id, if which.is_empty() { String::new() } else { format!(" {which}") })
+        })
+        .unwrap_or_else(|| "<p class=\"note\">No files for this title are in the library.</p>".to_string());
+    let mut list = String::new();
+    if title.kind == "show" {
+        let mut season = None;
+        for file in files {
+            if file.season != season {
+                if season.is_some() || !list.is_empty() {
+                    list.push_str("</ul>");
+                }
+                season = file.season;
+                list.push_str(&match season {
+                    Some(number) => format!("<h2>Season {number}</h2><ul>"),
+                    None => "<h2>Other</h2><ul>".to_string(),
+                });
+            } else if list.is_empty() {
+                list.push_str("<h2>Other</h2><ul>");
+            }
+            let label = file.episode.map(|episode| format!("Episode {episode}")).unwrap_or_else(|| "Play".to_string());
+            let state = if file.watched { "<small>Watched</small>" } else if file.position > 0.0 { "<small class=\"on\">Started</small>" } else { "" };
+            list.push_str(&format!("<li><a href=\"/v/{}\">{label}{state}</a></li>", file.id));
+        }
+        if !list.is_empty() {
+            list.push_str("</ul>");
+        }
+    }
+    let section = match (title.kind.as_str(), title.anime) {
+        (_, true) => "anime",
+        ("movie", _) => "films",
+        _ => "shows",
+    };
+    let body = format!("<div class=\"hero\"{backdrop}><h1>{}</h1></div><p class=\"facts\">{}</p>{play}<p class=\"note\">{}</p>{list}", escape(&title.name), facts.join(" · "), escape(&title.overview));
+    page(&title.name, Some(section), "", &body)
 }
 
 fn content_type(path: &str) -> &'static str {
@@ -281,62 +517,56 @@ async fn serve(app: &AppHandle, mut stream: TcpStream) -> std::io::Result<()> {
         if request.query.contains_key("pin") {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
-        let form = "<h1>Enter the PIN</h1><p>It is shown in Voxreel's Settings on the computer.</p><form method=\"get\" action=\"/\"><input name=\"pin\" inputmode=\"numeric\" autocomplete=\"off\" aria-label=\"PIN\" autofocus> <button>Open</button></form>";
-        return send(&mut stream, "401 Unauthorized", "text/html; charset=utf-8", "", &page("PIN", form)).await;
+        let form = "<h1>Enter the PIN</h1><p class=\"note\">It is shown in Voxreel on the computer: press Watch on phone in the title bar.</p><form class=\"pin\" method=\"get\" action=\"/\"><input name=\"pin\" inputmode=\"numeric\" autocomplete=\"off\" aria-label=\"PIN\" autofocus><button class=\"btn\">Open library</button></form>";
+        return send(&mut stream, "401 Unauthorized", HTML, "", &page("PIN", None, "", form)).await;
     }
     let parts: Vec<&str> = request.path.trim_matches('/').split('/').collect();
     let id = parts.get(1).and_then(|id| id.parse::<i64>().ok());
     match (parts.first().copied().unwrap_or(""), id) {
-        ("", _) => {
+        ("", _) => send(&mut stream, "200 OK", HTML, "", &home(app, &with_db(app, db::titles).unwrap_or_default())).await,
+        (key @ ("films" | "shows" | "anime"), _) => {
+            let heading = match key {
+                "films" => "Films",
+                "shows" => "Shows",
+                _ => "Anime",
+            };
             let titles = with_db(app, db::titles).unwrap_or_default();
-            let cards: String = titles
-                .iter()
-                .map(|title| {
-                    let art = match &title.poster {
-                        Some(poster) => format!("<img loading=\"lazy\" alt=\"\" src=\"{IMAGE_BASE}{}\">", escape(poster)),
-                        None => "<div class=\"none\"></div>".to_string(),
-                    };
-                    format!("<a href=\"/t/{}\">{art}<span>{}</span></a>", title.id, escape(&title.name))
-                })
-                .collect();
-            let body = if cards.is_empty() { "<p>The library is empty.</p>".to_string() } else { format!("<div class=\"grid\">{cards}</div>") };
-            send(&mut stream, "200 OK", "text/html; charset=utf-8", "", &page("Library", &body)).await
+            send(&mut stream, "200 OK", HTML, "", &section(&titles, key, heading, request.query.get("g").map(String::as_str))).await
+        }
+        ("search", _) => {
+            let titles = with_db(app, db::titles).unwrap_or_default();
+            send(&mut stream, "200 OK", HTML, "", &search(&titles, request.query.get("q").map(String::as_str).unwrap_or(""))).await
         }
         ("t", Some(id)) => {
             let Some(Some(title)) = with_db(app, |conn| db::title(conn, id)) else {
-                return send(&mut stream, "404 Not Found", "text/html; charset=utf-8", "", &page("Not found", "<p>That title is not in the library.</p>")).await;
+                return send(&mut stream, "404 Not Found", HTML, "", &page("Not found", Some(""), "", "<p class=\"note\">That title is not in the library.</p>")).await;
             };
             let files = with_db(app, |conn| db::files_for(conn, id)).unwrap_or_default();
-            let rows: String = files
-                .iter()
-                .map(|file| {
-                    let label = match (file.season, file.episode) {
-                        (Some(season), Some(episode)) => format!("Season {season} · Episode {episode}"),
-                        _ => "Play".to_string(),
-                    };
-                    let state = if file.watched { "<small>Watched</small>" } else if file.position > 0.0 { "<small>Started</small>" } else { "" };
-                    format!("<li><a href=\"/v/{}\">{label}{state}</a></li>", file.id)
-                })
-                .collect();
-            let body = format!("<h1>{}</h1><p>{}</p><ul>{rows}</ul>", escape(&title.name), escape(&title.overview));
-            send(&mut stream, "200 OK", "text/html; charset=utf-8", "", &page(&title.name, &body)).await
+            send(&mut stream, "200 OK", HTML, "", &title_page(&title, &files)).await
         }
         ("v", Some(id)) => {
             let Some(Some(file)) = with_db(app, |conn| db::file(conn, id)) else {
-                return send(&mut stream, "404 Not Found", "text/html; charset=utf-8", "", &page("Not found", "<p>That file is not in the library.</p>")).await;
+                return send(&mut stream, "404 Not Found", HTML, "", &page("Not found", Some(""), "", "<p class=\"note\">That file is not in the library.</p>")).await;
             };
-            let name = with_db(app, |conn| db::title(conn, file.title_id)).flatten().map(|title| title.name).unwrap_or_default();
+            let title = with_db(app, |conn| db::title(conn, file.title_id)).flatten();
+            let name = title.as_ref().map(|title| title.name.clone()).unwrap_or_default();
+            // The episode after this one, offered when it ends.
+            let following = with_db(app, |conn| db::files_for(conn, file.title_id)).unwrap_or_default().into_iter().skip_while(|other| other.id != id).nth(1);
+            let next = following.as_ref().map(|next| format!("<a class=\"btn\" id=\"next\" href=\"/v/{}\">{PLAY_ICON}Next: {}</a>", next.id, episode_label(next))).unwrap_or_default();
+            let which = episode_label(&file);
             let body = format!(
-                "<h1>{}</h1><video id=\"v\" controls playsinline preload=\"metadata\" src=\"/f/{id}\"></video><p id=\"note\"></p><p><a href=\"/t/{}\">Back to the title</a></p>\
+                "<video id=\"v\" controls playsinline preload=\"metadata\" src=\"/f/{id}\"></video><h1>{}</h1><p class=\"facts\">{which}</p><p class=\"note\" id=\"note\" role=\"status\"></p>{next}<a class=\"back\" href=\"/t/{}\">Back to {}</a>\
                  <script>const v=document.getElementById('v'),start={:.1};let sent=0;\
                  v.addEventListener('loadedmetadata',()=>{{if(start>5&&start<v.duration-30)v.currentTime=start}});\
                  v.addEventListener('timeupdate',()=>{{if(Math.abs(v.currentTime-sent)>15&&v.duration){{sent=v.currentTime;fetch('/p/{id}?t='+v.currentTime.toFixed(1)+'&d='+v.duration.toFixed(1))}}}});\
+                 v.addEventListener('ended',()=>{{fetch('/p/{id}?t='+v.duration.toFixed(1)+'&d='+v.duration.toFixed(1));const n=document.getElementById('next');if(n)n.scrollIntoView()}});\
                  v.addEventListener('error',()=>{{document.getElementById('note').textContent='This device cannot play this file as it is. Files in MP4 with H.264 video work almost everywhere; MKV and HEVC often do not.'}});</script>",
                 escape(&name),
                 file.title_id,
+                escape(&name),
                 file.position
             );
-            send(&mut stream, "200 OK", "text/html; charset=utf-8", "", &page(&name, &body)).await
+            send(&mut stream, "200 OK", HTML, "", &page(&name, Some(""), "", &body)).await
         }
         ("f", Some(id)) => match with_db(app, |conn| db::file(conn, id)).flatten() {
             Some(file) => send_file(&mut stream, &file.path, request.headers.get("range").map(String::as_str)).await,
@@ -349,7 +579,7 @@ async fn serve(app: &AppHandle, mut stream: TcpStream) -> std::io::Result<()> {
             }
             send(&mut stream, "204 No Content", "text/plain", "", b"").await
         }
-        _ => send(&mut stream, "404 Not Found", "text/html; charset=utf-8", "", &page("Not found", "<p>Nothing here.</p>")).await,
+        _ => send(&mut stream, "404 Not Found", HTML, "", &page("Not found", Some(""), "", "<p class=\"note\">Nothing here.</p>")).await,
     }
 }
 
