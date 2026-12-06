@@ -353,6 +353,8 @@ const app = {
   pause: (id) => invoke("download_pause", { key: String(id) }),
   resume: (id) => invoke("download_resume", { key: String(id) }),
   downloadFirst: (id) => invoke("download_first", { key: String(id) }),
+  /** Saves the order the downloads were dragged into. */
+  reorderDownloads: (ids) => invoke("download_reorder", { keys: ids.map(String) }),
   pauseAll: (paused) => invoke("downloads_pause_all", { paused }),
   /** How many downloads run at once (1 to 6). */
   maxDownloads: async () => Number((await invoke("get_settings")).max_downloads) || 2,

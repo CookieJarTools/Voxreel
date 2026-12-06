@@ -355,6 +355,9 @@ struct Backup {
     wanted: Vec<db::Wanted>,
     #[serde(default)]
     settings: HashMap<String, String>,
+    /// Ratings of titles that are not in the library.
+    #[serde(default)]
+    online_ratings: Vec<db::OnlineRating>,
 }
 
 /// Writes watch history, lists, ratings, the wanted list and plain preferences to one file.
@@ -370,7 +373,7 @@ pub fn backup_export(app: AppHandle, path: String) -> Result<usize, String> {
             titles.push(BackupTitle { kind: title.kind, tmdb_id: title.tmdb_id, name: title.name, year: title.year, favourite: title.favourite, my_rating: title.my_rating, files });
         }
         let settings = db::settings(conn)?.into_iter().filter(|(key, _)| PORTABLE_SETTINGS.contains(&key.as_str())).collect();
-        Ok(Backup { app: "Voxreel".into(), version: BACKUP_VERSION, exported_at: db::now(), titles, wanted: db::wanted(conn)?, settings })
+        Ok(Backup { app: "Voxreel".into(), version: BACKUP_VERSION, exported_at: db::now(), titles, wanted: db::wanted(conn)?, settings, online_ratings: db::online_ratings(conn)? })
     })?;
     let body = serde_json::to_string_pretty(&backup).map_err(text)?;
     std::fs::write(&path, body).map_err(|error| format!("The backup could not be written: {error}"))?;
@@ -400,6 +403,11 @@ pub fn backup_import(app: AppHandle, path: String) -> Result<Restored, String> {
                 t.kind == saved.kind && if saved.tmdb_id.is_some() && t.tmdb_id.is_some() { t.tmdb_id == saved.tmdb_id } else { t.name.eq_ignore_ascii_case(&saved.name) && t.year == saved.year }
             };
             let Some(title) = library.iter().find(same) else {
+                // A rating still means something for a title this library does not hold.
+                if let (Some(tmdb_id), true) = (saved.tmdb_id, saved.my_rating != 0) {
+                    let rated = db::OnlineRating { kind: saved.kind.clone(), tmdb_id, rating: saved.my_rating, anime: false, genres: Vec::new(), name: saved.name.clone() };
+                    db::keep_online_rating(conn, &rated)?;
+                }
                 restored.absent += 1;
                 continue;
             };
@@ -413,6 +421,9 @@ pub fn backup_import(app: AppHandle, path: String) -> Result<Restored, String> {
                 db::restore_watch_state(conn, title.id, state)?;
             }
             restored.titles += 1;
+        }
+        for rated in &backup.online_ratings {
+            db::keep_online_rating(conn, rated)?;
         }
         for want in &backup.wanted {
             db::add_wanted(conn, want)?;

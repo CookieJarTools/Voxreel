@@ -141,6 +141,8 @@ pub struct Progress {
     year: Option<i32>,
     #[serde(rename = "tmdbId")]
     tmdb_id: Option<i64>,
+    /// Its place in the list, lowest first.
+    place: f64,
 }
 
 #[derive(Serialize, Clone)]
@@ -606,6 +608,13 @@ pub fn retry(app: &AppHandle, key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Saves the order the user dragged the downloads into. Waiting downloads start in that order.
+pub fn reorder(app: &AppHandle, keys: &[String]) -> Result<(), String> {
+    with_db(app, |conn| db::reorder_downloads(conn, keys))?;
+    emit_progress(app);
+    Ok(())
+}
+
 /// Only ever deletes folders this module created inside its own staging area.
 /// Deletes everything in a staging folder that is not a video or subtitle file.
 /// Torrent pieces straddle file boundaries, so parts of unwanted files (or all
@@ -664,6 +673,7 @@ pub fn snapshot(app: &AppHandle) -> Vec<Progress> {
                 kind: item.row.kind.clone(),
                 year: item.row.year,
                 tmdb_id: item.row.tmdb_id,
+                place: 0.0,
                 id: item.row.key.clone(),
                 title_id: item.row.title_key.clone(),
                 release: item.row.release.clone(),
@@ -684,6 +694,7 @@ pub fn snapshot(app: &AppHandle) -> Vec<Progress> {
         kind: row.kind,
         year: row.year,
         tmdb_id: row.tmdb_id,
+        place: 0.0,
         id: row.key,
         title_id: row.title_key,
         release: row.release,
@@ -704,6 +715,7 @@ pub fn snapshot(app: &AppHandle) -> Vec<Progress> {
         kind: row.kind,
         year: row.year,
         tmdb_id: row.tmdb_id,
+        place: 0.0,
         id: row.key,
         title_id: row.title_key,
         release: row.release,
@@ -723,6 +735,7 @@ pub fn snapshot(app: &AppHandle) -> Vec<Progress> {
         kind: row.kind,
         year: row.year,
         tmdb_id: row.tmdb_id,
+        place: 0.0,
         id: row.key,
         title_id: row.title_key,
         release: row.release,
@@ -741,6 +754,7 @@ pub fn snapshot(app: &AppHandle) -> Vec<Progress> {
         kind: row.kind,
         year: row.year,
         tmdb_id: row.tmdb_id,
+        place: 0.0,
         id: row.key,
         title_id: row.title_key,
         release: row.release,
@@ -752,6 +766,11 @@ pub fn snapshot(app: &AppHandle) -> Vec<Progress> {
         state: "queued",
         error: None,
     }));
+    let places = with_db(app, db::download_places).unwrap_or_default();
+    for item in &mut list {
+        item.place = places.get(&item.id).copied().unwrap_or(f64::MAX);
+    }
+    list.sort_by(|a, b| a.place.total_cmp(&b.place));
     list
 }
 

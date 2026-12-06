@@ -870,7 +870,8 @@ function downloadEntry(download) {
   const paused = download.state === "paused";
   return h(
     "li",
-    { class: `dl-entry${failed ? " failed" : ""}` },
+    { class: `dl-entry${failed ? " failed" : ""}`, "data-id": download.id, "data-state": download.state },
+    dragHandle(download),
     h(
       "div",
       { class: "dl-entry-text" },
@@ -889,7 +890,73 @@ function downloadEntry(download) {
   );
 }
 
+/** Set while a download is being dragged, or its new order is being saved; the list is not redrawn then. */
+let draggingDownload = false;
+
+/**
+ * A grip for dragging a download up or down the list. The row follows the
+ * pointer by swapping places with its neighbours, and the order is saved on
+ * letting go. Arrow keys on the grip move it one place.
+ */
+function dragHandle(download) {
+  const save = async (list, row) => {
+    const ids = [...list.querySelectorAll(".dl-entry[data-id]")].map((entry) => entry.dataset.id);
+    // A waiting download dropped above a running one is meant to run now.
+    const above = [...list.children].slice([...list.children].indexOf(row) + 1).some((entry) => ["downloading", "finishing"].includes(entry.dataset.state));
+    try {
+      await api.reorderDownloads(ids);
+      if (row.dataset.state === "queued" && above) await api.downloadFirst(download.id);
+    } catch (error) {
+      toast(String(error));
+    }
+    draggingDownload = false;
+    drawDownloads(list);
+  };
+  const grip = h("button", { class: "dl-grip", "aria-label": `Move ${download.name} up or down`, title: "Drag to reorder" }, h("i", {}), h("i", {}), h("i", {}));
+  grip.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    const row = grip.closest(".dl-entry");
+    const list = row.parentNode;
+    event.preventDefault();
+    grip.setPointerCapture(event.pointerId);
+    draggingDownload = true;
+    row.classList.add("dragging");
+    let last = event.clientY;
+    const move = (moved) => {
+      const down = moved.clientY > last;
+      last = moved.clientY;
+      const other = down ? row.nextElementSibling : row.previousElementSibling;
+      if (!other?.dataset.id) return;
+      const box = other.getBoundingClientRect();
+      const middle = box.top + box.height / 2;
+      if (down ? moved.clientY > middle : moved.clientY < middle) list.insertBefore(row, down ? other.nextSibling : other);
+    };
+    const drop = () => {
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", drop);
+      grip.removeEventListener("pointercancel", drop);
+      row.classList.remove("dragging");
+      save(list, row);
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", drop);
+    grip.addEventListener("pointercancel", drop);
+  });
+  grip.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    const row = grip.closest(".dl-entry");
+    const other = event.key === "ArrowUp" ? row.previousElementSibling : row.nextElementSibling;
+    if (!other?.dataset.id) return;
+    event.preventDefault();
+    draggingDownload = true;
+    row.parentNode.insertBefore(row, event.key === "ArrowUp" ? other : other.nextSibling);
+    save(row.parentNode, row);
+  });
+  return grip;
+}
+
 function drawDownloads(list) {
+  if (draggingDownload) return;
   const every = [...api.downloads().values()].flatMap((d) => [d, ...(d.queue ?? [])]);
   const rank = (d) => ({ paused: 1, queued: 2, failed: 3 })[d.state] ?? 0;
   const bar = $("downloads-bar");
@@ -898,7 +965,7 @@ function drawDownloads(list) {
     bar.querySelector("[data-all=pause]").hidden = !pausable;
     bar.querySelector("[data-all=resume]").hidden = !resumable;
   }
-  const sorted = every.map((d, i) => ({ d, i })).sort((a, b) => rank(a.d) - rank(b.d) || a.i - b.i).map((x) => x.d);
+  const sorted = every.map((d, i) => ({ d, i })).sort((a, b) => rank(a.d) - rank(b.d) || (a.d.place ?? 0) - (b.d.place ?? 0) || a.i - b.i).map((x) => x.d);
   // Keep keyboard focus where it was across the once-a-second redraw.
   const focused = document.activeElement?.closest?.("#downloads-list") ? [...list.querySelectorAll("button")].indexOf(document.activeElement) : -1;
   list.replaceChildren(

@@ -215,6 +215,11 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
              UPDATE downloads SET title_key = key;",
         )?;
     }
+    let has_sort = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('downloads') WHERE name = 'sort'", [], |r| Ok(r.get::<_, i64>(0)? > 0))?;
+    if !has_sort {
+        // The place the user dragged a download to; ones never moved keep the order they were added in.
+        conn.execute_batch("ALTER TABLE downloads ADD COLUMN sort REAL")?;
+    }
     Ok(conn)
 }
 
@@ -664,8 +669,27 @@ pub fn begin_queued(conn: &Connection, key: &str, staging: &str) -> rusqlite::Re
     Ok(())
 }
 
+/// Where a download that was never dragged sorts: after every one that was.
+const UNSORTED: f64 = 1e12;
+
+/// Every download's place in the list, lowest first, by key.
+pub fn download_places(conn: &Connection) -> rusqlite::Result<std::collections::HashMap<String, f64>> {
+    let mut statement = conn.prepare("SELECT key, ROW_NUMBER() OVER (ORDER BY COALESCE(sort, ?1), started_at, rowid) FROM downloads")?;
+    let rows = statement.query_map([UNSORTED], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as f64)))?;
+    rows.collect()
+}
+
+/// Puts the downloads in the order given; any not named keep their order after those.
+pub fn reorder_downloads(conn: &Connection, keys: &[String]) -> rusqlite::Result<()> {
+    conn.execute("UPDATE downloads SET sort = ?1 + rowid WHERE sort IS NOT NULL", [keys.len() as f64])?;
+    for (place, key) in keys.iter().enumerate() {
+        conn.execute("UPDATE downloads SET sort = ?1 WHERE key = ?2", params![place as f64, key])?;
+    }
+    Ok(())
+}
+
 pub fn downloads_with_status(conn: &Connection, status: &str) -> rusqlite::Result<Vec<Download>> {
-    let sql = format!("SELECT {DOWNLOAD_COLUMNS} FROM downloads WHERE status = ?1 ORDER BY started_at, rowid");
+    let sql = format!("SELECT {DOWNLOAD_COLUMNS} FROM downloads WHERE status = ?1 ORDER BY COALESCE(sort, {UNSORTED}), started_at, rowid");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([status], download_from_row)?;
     rows.collect()
@@ -752,6 +776,8 @@ pub struct OnlineRating {
     pub anime: bool,
     /// TMDB genre ids, in the numbering of the title's own kind.
     pub genres: Vec<i64>,
+    #[serde(default)]
+    pub name: String,
 }
 
 /// Ratings of titles outside the library. Any whose title has since been
@@ -763,10 +789,10 @@ pub fn online_ratings(conn: &Connection) -> rusqlite::Result<Vec<OnlineRating>> 
         [],
     )?;
     conn.execute("DELETE FROM online_ratings WHERE EXISTS (SELECT 1 FROM titles t WHERE t.kind = online_ratings.kind AND t.tmdb_id = online_ratings.tmdb_id)", [])?;
-    let mut statement = conn.prepare("SELECT kind, tmdb_id, rating, anime, genres FROM online_ratings")?;
+    let mut statement = conn.prepare("SELECT kind, tmdb_id, rating, anime, genres, name FROM online_ratings")?;
     let rows = statement.query_map([], |r| {
         let genres: String = r.get(4)?;
-        Ok(OnlineRating { kind: r.get(0)?, tmdb_id: r.get(1)?, rating: r.get(2)?, anime: r.get::<_, i64>(3)? != 0, genres: genres.split(',').filter_map(|id| id.parse().ok()).collect() })
+        Ok(OnlineRating { kind: r.get(0)?, tmdb_id: r.get(1)?, rating: r.get(2)?, anime: r.get::<_, i64>(3)? != 0, genres: genres.split(',').filter_map(|id| id.parse().ok()).collect(), name: r.get(5)? })
     })?;
     rows.collect()
 }
@@ -781,6 +807,16 @@ pub fn similar_cached(conn: &Connection, kind: &str, tmdb_id: i64, newest: i64) 
 
 pub fn set_similar(conn: &Connection, kind: &str, tmdb_id: i64, items: &[String]) -> rusqlite::Result<()> {
     conn.execute("INSERT OR REPLACE INTO similar_cache (kind, tmdb_id, items, at) VALUES (?1, ?2, ?3, ?4)", params![kind, tmdb_id, items.join(","), now()])?;
+    Ok(())
+}
+
+/// Adds a rating from a backup, leaving alone a title that is already rated here.
+pub fn keep_online_rating(conn: &Connection, rated: &OnlineRating) -> rusqlite::Result<()> {
+    let genres = rated.genres.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    conn.execute(
+        "INSERT OR IGNORE INTO online_ratings (kind, tmdb_id, rating, anime, genres, name, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![rated.kind, rated.tmdb_id, rated.rating.clamp(-1, 2), rated.anime as i64, genres, rated.name, now()],
+    )?;
     Ok(())
 }
 

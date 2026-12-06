@@ -294,6 +294,7 @@ export const demo = {
     notify();
   },
   async downloadFirst() {},
+  async reorderDownloads() {},
   async pauseAll(paused) {
     for (const download of [...downloads.values()]) await (paused ? this.pause(download.id) : this.resume(download.id));
   },

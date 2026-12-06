@@ -1520,6 +1520,11 @@ async fn downloads_pause_all(app: AppHandle, paused: bool) -> Result<(), String>
 }
 
 #[tauri::command]
+fn download_reorder(app: AppHandle, keys: Vec<String>) -> Result<(), String> {
+    downloads::reorder(&app, &keys)
+}
+
+#[tauri::command]
 async fn download_first(app: AppHandle, key: String) -> Result<(), String> {
     downloads::prioritise(&app, &key).await
 }
@@ -1727,6 +1732,7 @@ pub fn run() {
             download_retry,
             download_pause,
             download_first,
+            download_reorder,
             download_resume,
             downloads_pause_all,
             downloads_list,
