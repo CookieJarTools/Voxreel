@@ -89,6 +89,7 @@ html.playing .phone-btn { display: none; }
 .phone-pop .remote-qr { width: 190px; height: 190px; }
 .phone-pop .phone-address { color: var(--text); user-select: text; overflow-wrap: anywhere; }
 .phone-pop .remote-pin { margin: 0; }
+.phone-command { display: block; width: 100%; padding: 8px 10px; border-radius: 6px; background: var(--surface-3); font: 12px/1.5 ui-monospace, monospace; text-align: left; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 html.fullscreen .phone-pop, html.playing .phone-pop { display: none; }
 html.fullscreen .titlebar { display: none; }
 /* Over a playing video the bar floats on the picture and hides with the controls. */

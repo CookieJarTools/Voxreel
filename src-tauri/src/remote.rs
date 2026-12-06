@@ -65,6 +65,26 @@ fn named_address() -> Option<String> {
     (announced && plain).then(|| format!("http://{name}.local:{PORT}"))
 }
 
+/// The command that opens the page's port to the home network, when this
+/// computer runs a firewall that would otherwise turn phones away. Changing
+/// the firewall needs the administrator password, so the user runs it.
+fn firewall_command(address: &str) -> Option<String> {
+    let active = |service: &str| std::process::Command::new("systemctl").args(["is-active", "--quiet", service]).status().is_ok_and(|status| status.success());
+    if active("ufw") {
+        // Readable on some systems only; where it is, an existing rule hides the hint.
+        if std::fs::read_to_string("/etc/ufw/user.rules").is_ok_and(|rules| rules.contains(&format!("--dport {PORT} "))) {
+            return None;
+        }
+        let ip = address.trim_start_matches("http://").split(':').next()?;
+        let network = format!("{}.0/24", ip.rsplit_once('.')?.0);
+        return Some(format!("sudo ufw allow from {network} to any port {PORT} proto tcp"));
+    }
+    if active("firewalld") {
+        return Some(format!("sudo firewall-cmd --permanent --add-port={PORT}/tcp && sudo firewall-cmd --reload"));
+    }
+    None
+}
+
 /// A QR code of an address, as an SVG picture.
 fn qr_code(address: &str) -> Option<String> {
     use qrcode::render::svg;
@@ -82,6 +102,8 @@ pub struct Status {
     pin: String,
     /// A QR code that opens the page with the PIN already filled in.
     qr: Option<String>,
+    /// A command to run once if this computer's firewall blocks the page.
+    firewall: Option<String>,
 }
 
 #[tauri::command]
@@ -90,7 +112,8 @@ pub fn remote_status(app: AppHandle) -> Status {
     let address = home_address().map(|ip| format!("http://{ip}:{PORT}"));
     let pin = if on { pin(&app) } else { String::new() };
     let qr = address.as_ref().filter(|_| on).and_then(|address| qr_code(&format!("{address}/?pin={pin}")));
-    Status { enabled: on, named: named_address().filter(|_| on), address, pin, qr }
+    let firewall = address.as_deref().filter(|_| on).and_then(firewall_command);
+    Status { enabled: on, named: named_address().filter(|_| on), address, pin, qr, firewall }
 }
 
 pub fn spawn(app: AppHandle) {

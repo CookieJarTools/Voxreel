@@ -419,6 +419,8 @@ export function settingsScreen(libraryChanged) {
         h("p", { class: "remote-address" }, typed.replace("http://", "")),
         status.named && h("p", { class: "hint" }, `If that name is not found, use ${status.address.replace("http://", "")} instead.`),
         h("p", { class: "remote-pin" }, "PIN ", h("strong", {}, status.pin)),
+        status.firewall && h("p", { class: "hint" }, "If the phone shows a blank page, this computer's firewall is probably blocking it. Run this once in a terminal:"),
+        status.firewall && h("code", { class: "phone-command" }, status.firewall),
         h("p", { class: "hint" }, "Once it is open, add it to the phone's home screen from the browser's menu and it behaves like an app."),
       ),
     );

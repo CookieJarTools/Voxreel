@@ -1649,6 +1649,8 @@ function phoneShortcut() {
         ? h("p", { class: "hint" }, "Or type ", h("strong", { class: "phone-address" }, typed), status.named && ` (or ${status.address.replace("http://", "")})`)
         : h("p", { class: "hint" }, "This computer's home network address could not be worked out. The page is on port 8765."),
       h("p", { class: "remote-pin" }, "PIN ", h("strong", {}, status.pin)),
+      status.firewall && h("p", { class: "hint" }, "Blank page on the phone? This computer's firewall is probably blocking it. Run this once in a terminal:"),
+      status.firewall && h("code", { class: "phone-command" }, status.firewall),
       h("button", { class: "btn glass small wide", onclick: () => turn(false) }, "Turn off"),
     );
   };
