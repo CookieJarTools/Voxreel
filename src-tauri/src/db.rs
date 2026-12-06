@@ -79,6 +79,13 @@ CREATE TABLE IF NOT EXISTS hidden (
     at      INTEGER NOT NULL,
     PRIMARY KEY (kind, tmdb_id)
 );
+CREATE TABLE IF NOT EXISTS similar_cache (
+    kind    TEXT NOT NULL,
+    tmdb_id INTEGER NOT NULL,
+    items   TEXT NOT NULL,
+    at      INTEGER NOT NULL,
+    PRIMARY KEY (kind, tmdb_id)
+);
 CREATE TABLE IF NOT EXISTS online_ratings (
     kind    TEXT NOT NULL,
     tmdb_id INTEGER NOT NULL,
@@ -762,6 +769,19 @@ pub fn online_ratings(conn: &Connection) -> rusqlite::Result<Vec<OnlineRating>> 
         Ok(OnlineRating { kind: r.get(0)?, tmdb_id: r.get(1)?, rating: r.get(2)?, anime: r.get::<_, i64>(3)? != 0, genres: genres.split(',').filter_map(|id| id.parse().ok()).collect() })
     })?;
     rows.collect()
+}
+
+/// The titles the catalogue says go with this one ("kind:id" each, closest
+/// first), if they were looked up since `newest`.
+pub fn similar_cached(conn: &Connection, kind: &str, tmdb_id: i64, newest: i64) -> rusqlite::Result<Option<Vec<String>>> {
+    conn.query_row("SELECT items FROM similar_cache WHERE kind = ?1 AND tmdb_id = ?2 AND at >= ?3", params![kind, tmdb_id, newest], |r| r.get::<_, String>(0))
+        .optional()
+        .map(|found| found.map(|items| items.split(',').filter(|item| !item.is_empty()).map(str::to_string).collect()))
+}
+
+pub fn set_similar(conn: &Connection, kind: &str, tmdb_id: i64, items: &[String]) -> rusqlite::Result<()> {
+    conn.execute("INSERT OR REPLACE INTO similar_cache (kind, tmdb_id, items, at) VALUES (?1, ?2, ?3, ?4)", params![kind, tmdb_id, items.join(","), now()])?;
+    Ok(())
 }
 
 /// Sets, or with 0 clears, the rating of a title outside the library.

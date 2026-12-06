@@ -87,6 +87,11 @@ const MATCH_ACCLAIM_TO = 9;
 let taste = null;
 /** Ratings given to titles outside the library, by "kind:tmdb id". */
 const onlineRatings = new Map();
+/** How strongly a title is tied to what has been rated, -1 to 1, by "kind:tmdb id". */
+const affinities = new Map();
+/** How far a tie to loved titles lifts a match towards the top, and a tie to disliked ones cuts it. */
+const TIE_LIFT = 0.8;
+const TIE_CUT = 0.6;
 function loadTaste() {
   if (!invoke) return;
   invoke("taste").then((found) => (taste = found)).catch(() => {});
@@ -96,22 +101,33 @@ function loadTaste() {
       for (const rated of found) onlineRatings.set(`${rated.kind}:${rated.tmdb_id}`, rated.rating);
     })
     .catch(() => {});
+  invoke("affinity")
+    .then((found) => {
+      affinities.clear();
+      for (const tie of found) affinities.set(`${tie.kind}:${tie.tmdb_id}`, tie.score);
+    })
+    .catch(() => {});
 }
 loadTaste();
 
 /**
  * How well a title outside the library is likely to suit, as a percentage:
- * mostly how much its genres are liked, a little how well it is rated.
- * Nothing when there is no taste to go on or the title lists no genres.
+ * how much its genres are liked and a little how well it is rated, then
+ * moved by how closely it goes with titles the viewer has rated.
+ * Nothing when there is nothing to go on.
  */
 function matchFor(found) {
   const weights = found.anime ? taste?.anime : taste?.usual;
-  if (!weights || !Object.keys(weights).length) return 0;
+  const tie = affinities.get(`${found.kind}:${found.tmdb_id}`) ?? 0;
   const genres = [...new Set((found.genres ?? []).map((id) => AS_SERIES_GENRE[id] ?? id))].filter((id) => !(found.anime && id === ANIMATION_GENRE));
-  if (!genres.length) return 0;
-  const fit = genres.reduce((sum, id) => sum + (weights[id] ?? 0), 0) / genres.length;
+  const known = weights && Object.keys(weights).length > 0 && genres.length > 0;
+  if (!known && !tie) return 0;
+  const fit = known ? genres.reduce((sum, id) => sum + (weights[id] ?? 0), 0) / genres.length : 0;
   const acclaim = Math.min(1, Math.max(0, (found.rating - MATCH_ACCLAIM_FROM) / (MATCH_ACCLAIM_TO - MATCH_ACCLAIM_FROM)));
-  return Math.round(MATCH_LOWEST + MATCH_SPAN * (fit * MATCH_TASTE_SHARE + acclaim * (1 - MATCH_TASTE_SHARE)));
+  const byGenre = fit * MATCH_TASTE_SHARE + acclaim * (1 - MATCH_TASTE_SHARE);
+  // Going with titles the viewer loves counts for more than sharing a genre; going with disliked ones counts against.
+  const score = tie > 0 ? byGenre + (1 - byGenre) * tie * TIE_LIFT : byGenre * (1 + tie * TIE_CUT);
+  return Math.round(MATCH_LOWEST + MATCH_SPAN * score);
 }
 
 /** "Coming 12 Mar 2027" for a release day still ahead, otherwise nothing. */

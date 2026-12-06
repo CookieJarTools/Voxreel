@@ -952,6 +952,83 @@ fn hide_title(state: State<AppState>, kind: String, tmdb_id: i64, name: String, 
     Ok(())
 }
 
+/// How long the catalogue's "goes with this" list for a title is trusted.
+const SIMILAR_KEPT_SECONDS: i64 = 30 * 86_400;
+/// How much a rating pulls the titles that go with the rated one.
+const LOVED_PULL: f64 = 1.0;
+const LIKED_PULL: f64 = 0.6;
+const DISLIKED_PULL: f64 = -1.0;
+/// The last title on a "goes with this" list counts this much of the first.
+const FARTHEST_SHARE: f64 = 0.5;
+
+/// How strongly a title outside the library is tied to what the viewer has
+/// rated, from -1 (goes with what they disliked) to 1 (goes with what they love).
+#[derive(serde::Serialize)]
+struct Affinity {
+    kind: String,
+    tmdb_id: i64,
+    score: f64,
+}
+
+/// For every rated title, asks the catalogue which titles go with it, and
+/// adds up the pull of each rating on those titles. Lists are kept, so only
+/// newly rated titles cost a lookup.
+#[tauri::command]
+async fn affinity(app: AppHandle) -> Result<Vec<Affinity>, String> {
+    let state = app.state::<AppState>();
+    let key = with_db(&state, |conn| db::setting(conn, "tmdb_key"))?.unwrap_or_default();
+    if key.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pull = |rating: i64| match rating {
+        2 => LOVED_PULL,
+        1 => LIKED_PULL,
+        r if r < 0 => DISLIKED_PULL,
+        _ => 0.0,
+    };
+    let mut rated: Vec<(String, i64, f64)> = with_db(&state, db::titles)?
+        .into_iter()
+        .filter(|title| title.my_rating != 0)
+        .filter_map(|title| Some((title.kind.clone(), title.tmdb_id?, pull(title.my_rating))))
+        .collect();
+    rated.extend(with_db(&state, db::online_ratings)?.into_iter().map(|rating| (rating.kind, rating.tmdb_id, pull(rating.rating))));
+    let newest = db::now() - SIMILAR_KEPT_SECONDS;
+    let tasks: Vec<_> = rated
+        .into_iter()
+        .map(|(kind, tmdb_id, pull)| {
+            let (app, key) = (app.clone(), key.clone());
+            tauri::async_runtime::spawn(async move {
+                let state = app.state::<AppState>();
+                if let Ok(Some(kept)) = with_db(&state, |conn| db::similar_cached(conn, &kind, tmdb_id, newest)) {
+                    return (pull, kept);
+                }
+                let Ok(found) = tmdb::recommendations(&reqwest::Client::new(), &key, &kind, tmdb_id).await else {
+                    return (pull, Vec::new());
+                };
+                let items: Vec<String> = found.iter().map(|found| format!("{}:{}", found.kind, found.tmdb_id)).collect();
+                let _ = with_db(&state, |conn| db::set_similar(conn, &kind, tmdb_id, &items));
+                (pull, items)
+            })
+        })
+        .collect();
+    let mut scores: HashMap<String, f64> = HashMap::new();
+    for task in tasks {
+        let Ok((pull, items)) = task.await else { continue };
+        let count = items.len().max(1) as f64;
+        for (place, item) in items.into_iter().enumerate() {
+            let closeness = 1.0 - (1.0 - FARTHEST_SHARE) * place as f64 / count;
+            *scores.entry(item).or_insert(0.0) += pull * closeness;
+        }
+    }
+    Ok(scores
+        .into_iter()
+        .filter_map(|(item, score)| {
+            let (kind, id) = item.split_once(':')?;
+            Some(Affinity { kind: kind.to_string(), tmdb_id: id.parse().ok()?, score: score.clamp(-1.0, 1.0) })
+        })
+        .collect())
+}
+
 /// Rates a title that is not in the library; 0 clears the rating.
 #[tauri::command]
 fn rate_online(state: State<AppState>, rated: db::OnlineRating, name: String) -> Result<(), String> {
@@ -1664,6 +1741,7 @@ pub fn run() {
             hide_title,
             hidden_count,
             rate_online,
+            affinity,
             online_ratings,
             taste,
             unhide_all,

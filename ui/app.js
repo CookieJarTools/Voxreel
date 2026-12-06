@@ -467,7 +467,7 @@ function card(item) {
     { class: "card", "aria-label": item.title, onclick: () => go({ name: "title", id: item.id }) },
     art(item, "wide"),
     overlay(item, true),
-    item.match && h("span", { class: "match" }, `${item.match}% match`),
+    matchChip(item),
     item.flag && h("span", { class: "match flag" }, item.flag),
     !item.inLibrary && onlineBadge(item),
     h("span", { class: "card-title" }, item.title),
@@ -481,6 +481,20 @@ function card(item) {
   node.addEventListener("pointerleave", () => node.classList.remove("hovered"));
   attachPreview(node, item);
   return node;
+}
+
+const MY_RATING_WORDS = { 2: "You love this", 1: "You like this", [-1]: "Not for you" };
+
+/** A title outside the library says what the viewer made of it, if they rated it, rather than a guess. */
+function matchText(item) {
+  if (!item.inLibrary && item.myRating) return MY_RATING_WORDS[item.myRating] ?? "";
+  return item.match ? `${item.match}% match` : "";
+}
+
+function matchChip(item) {
+  const words = matchText(item);
+  if (!words || item.flag) return null;
+  return h("span", { class: `match${!item.inLibrary && item.myRating ? " mine" : ""}` }, words);
 }
 
 /**
@@ -508,6 +522,10 @@ function cardRating(item) {
           const known = state.known.get(item.id);
           if (known) known.myRating = next;
           draw();
+          const card = group.closest(".card");
+          const chip = matchChip(item);
+          card?.querySelector(".match:not(.flag)")?.remove();
+          if (card && chip) card.prepend(chip);
         };
         return h(
           "span",
@@ -1622,7 +1640,7 @@ function detailView(item, detail) {
           { class: "meta-row" },
           item.rating && h("span", { class: "rating-badge" }, item.rating),
           [item.year, item.kind, item.length, item.genre].filter(Boolean).map((part) => h("span", {}, String(part))),
-          !item.inLibrary && item.match > 0 && h("span", { class: "match-note" }, `${item.match}% match`),
+          !item.inLibrary && matchText(item) && h("span", { class: "match-note" }, matchText(item)),
           statusBadge(item),
         ),
         item.description && h("p", { class: "detail-desc" }, item.description),
