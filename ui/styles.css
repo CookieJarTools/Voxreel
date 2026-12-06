@@ -321,6 +321,7 @@ html.playing:has(.player.idle) .titlebar { opacity: 0; pointer-events: none; }
 .hero-body, .hero::before, .hero::after, .hero-back { transition: opacity .5s var(--ease); }
 .hero.clean .hero-body { opacity: 0; pointer-events: none; }
 .hero.clean::before, .hero.clean::after { opacity: 0; }
+.hero-trailer::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 12%; z-index: 2; background: linear-gradient(0deg, var(--bg), rgba(11, 11, 14, 0)); }
 .card:hover, .card:focus-visible { transform: translateY(-6px) scale(1.04); box-shadow: 0 22px 44px rgba(0, 0, 0, .6); border-color: var(--line-2); z-index: 1; }
 .card:hover .art, .card:focus-visible .art { transform: scale(1.08); }
 .card.previewing { transform: translateY(-8px) scale(1.42); z-index: 3; box-shadow: 0 28px 60px rgba(0, 0, 0, .7); transition-duration: .55s; }

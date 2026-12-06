@@ -115,7 +115,68 @@ function airedOn(date) {
   return ` · ${at.toLocaleDateString(undefined, { day: "numeric", month: "short" })}`;
 }
 
+const RESTORE_WATCH_MS = 8000;
+
+function stripKey(strip, index) {
+  return strip.closest(".row")?.querySelector(".row-title")?.firstChild?.textContent ?? `#${index}`;
+}
+
+/** Notes how far the page and each of its rows are scrolled, on the route being left. */
+function rememberPlace() {
+  state.route.place = currentPlace();
+}
+
+function currentPlace() {
+  const screen = $("screen");
+  const strips = {};
+  [...screen.querySelectorAll(".strip")].forEach((strip, index) => {
+    if (strip.scrollLeft > 0) strips[stripKey(strip, index)] = strip.scrollLeft;
+  });
+  return { top: screen.scrollTop, height: screen.firstElementChild?.offsetHeight ?? 0, strips };
+}
+
+/**
+ * Puts a rebuilt page back where it was left. Rows that arrive later (from
+ * the network) are moved as they appear, until the user scrolls one themself.
+ */
+function restorePlace(view, place) {
+  const screen = $("screen");
+  // Holds the page's old length so the position is there before its rows are.
+  view.style.minHeight = `${place.height}px`;
+  screen.scrollTop = place.top;
+  const waiting = new Map(Object.entries(place.strips));
+  // Rows arriving above would push the page along; hold it until the user scrolls it themself.
+  let held = true;
+  const release = () => (held = false);
+  const HANDS = ["wheel", "keydown", "pointerdown", "touchstart"];
+  for (const kind of HANDS) screen.addEventListener(kind, release, { passive: true });
+  const settle = () => {
+    if (held && screen.scrollTop !== place.top) screen.scrollTop = place.top;
+    [...view.querySelectorAll(".strip")].forEach((strip, index) => {
+      const key = stripKey(strip, index);
+      const left = waiting.get(key);
+      if (left == null || strip.scrollWidth - strip.clientWidth < left) return;
+      strip.scrollLeft = left;
+      waiting.delete(key);
+    });
+  };
+  const watcher = new MutationObserver(settle);
+  const finish = () => {
+    clearTimeout(timer);
+    watcher.disconnect();
+    for (const kind of HANDS) screen.removeEventListener(kind, release);
+    view.style.minHeight = "";
+    view.style.overflowAnchor = "";
+  };
+  view.style.overflowAnchor = "none";
+  const timer = setTimeout(finish, RESTORE_WATCH_MS);
+  watcher.observe(view, { childList: true, subtree: true });
+  state.cleanup.push(finish);
+  requestAnimationFrame(settle);
+}
+
 function go(route, { remember = true } = {}) {
+  rememberPlace();
   if (remember) state.trail.push(state.route);
   if (SECTIONS.includes(route.name)) state.trail = [];
   state.ahead = [];
@@ -124,17 +185,19 @@ function go(route, { remember = true } = {}) {
 }
 
 function back() {
+  rememberPlace();
   state.ahead.push(state.route);
   state.route = state.trail.pop() ?? { name: "home" };
-  render();
+  render({ restore: true });
 }
 
 function forward() {
   const next = state.ahead.pop();
   if (!next) return;
+  rememberPlace();
   state.trail.push(state.route);
   state.route = next;
-  render();
+  render({ restore: true });
 }
 
 let lastMouseNav = 0;
@@ -154,17 +217,19 @@ function mouseNav(direction) {
   else if (state.trail.length) back();
 }
 
-function render({ keepScroll = false } = {}) {
+function render({ keepScroll = false, restore = false } = {}) {
   for (const stop of state.cleanup.splice(0)) stop();
   for (const link of document.querySelectorAll("[data-route]")) {
     if (link.dataset.route === state.route.name && !link.classList.contains("logo")) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   const screen = $("screen");
-  const scroll = screen.scrollTop;
-  const view = h("div", { class: keepScroll ? "" : "screen-enter" }, buildScreen());
+  // A redraw in place keeps its rows where they were, the same as coming back does.
+  const place = restore ? state.route.place : keepScroll ? currentPlace() : null;
+  const view = h("div", { class: place ? "" : "screen-enter" }, buildScreen());
   screen.replaceChildren(view);
-  screen.scrollTop = keepScroll ? scroll : 0;
+  if (place) restorePlace(view, place);
+  else screen.scrollTop = 0;
 }
 
 function buildScreen() {
