@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voxreel</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="titlebar" class="titlebar" hidden>
+  <span class="titlebar-name">Voxreel</span>
+  <div class="window-controls">
+    <button data-window="minimise" aria-label="Minimise" title="Minimise"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8"/></svg></button>
+    <button data-window="maximise" aria-label="Maximise" title="Maximise"><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2.5" y="2.5" width="7" height="7" rx="1"/></svg></button>
+    <button data-window="close" class="close" aria-label="Close" title="Close"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
+  </div>
+</div>
+<div id="app">
+  <header class="topbar">
+    <button class="logo" data-route="home" aria-label="Voxreel home">
+      <span class="logo-mark"></span><span class="wordmark">Voxreel</span>
+    </button>
+    <nav class="nav" aria-label="Sections">
+      <button class="nav-link" data-route="home">Home</button>
+      <button class="nav-link" data-route="discover">Discover</button>
+      <button class="nav-link" data-route="shows">Shows</button>
+      <button class="nav-link" data-route="films">Films</button>
+      <button class="nav-link" data-route="anime">Anime</button>
+      <button class="nav-link" data-route="list">My list</button>
+    </nav>
+    <div class="topbar-right">
+      <button id="vpn-pill" class="vpn-pill" hidden></button>
+      <button id="dl-pill" class="dl-pill" hidden><span class="pulse"></span><span id="dl-count"></span></button>
+      <button id="open-search" class="icon-btn" aria-label="Search" title="Search (/)"></button>
+      <button id="open-settings" class="icon-btn" aria-label="Settings" title="Settings" hidden></button>
+    </div>
+  </header>
+
+  <main id="screen" tabindex="-1"></main>
+
+  <nav class="tabbar" aria-label="Sections">
+    <button class="tabbar-link" data-route="home"><span data-icon="home"></span>Home</button>
+    <button class="tabbar-link" data-route="discover"><span data-icon="search"></span>Discover</button>
+    <button class="tabbar-link" data-route="shows"><span data-icon="tv"></span>Shows</button>
+    <button class="tabbar-link" data-route="films"><span data-icon="film"></span>Films</button>
+    <button class="tabbar-link" data-route="anime"><span data-icon="spark"></span>Anime</button>
+    <button class="tabbar-link" data-route="list"><span data-icon="list"></span>My list</button>
+  </nav>
+</div>
+
+<div id="panel-root" class="panel-root" hidden>
+  <div class="panel-backdrop" data-close-panel></div>
+  <aside id="panel" class="panel" role="dialog" aria-modal="true" aria-labelledby="panel-title" tabindex="-1"></aside>
+</div>
+
+<div id="player" class="player" hidden>
+  <div id="p-prompt" class="player-prompt" hidden></div>
+  <div class="player-top">
+    <button id="p-back" class="pbtn" aria-label="Back to library" title="Back (Esc)"></button>
+    <div id="p-title" class="player-title"></div>
+  </div>
+  <button id="p-surface" class="player-surface" aria-label="Play or pause"></button>
+  <div class="player-bottom">
+    <div class="scrub-row">
+      <span id="p-time" class="time">0:00</span>
+      <input id="p-seek" class="scrub" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
+      <span id="p-left" class="time">0:00</span>
+    </div>
+    <div class="control-row">
+      <button id="p-play" class="pbtn big" aria-label="Pause" title="Play/Pause (Space)"></button>
+      <button id="p-rewind" class="pbtn" aria-label="Back 10 seconds" title="Back 10 seconds (←)"></button>
+      <button id="p-forward" class="pbtn" aria-label="Forward 30 seconds" title="Forward 30 seconds (→)"></button>
+      <button id="p-mute" class="pbtn" aria-label="Mute" title="Mute (M)"></button>
+      <input id="p-volume" class="volume" type="range" min="0" max="100" value="100" aria-label="Volume">
+      <span class="spacer"></span>
+      <div class="track-pick"><span aria-hidden="true">Audio</span><span id="p-audio"></span></div>
+      <div class="track-pick"><span aria-hidden="true">Subtitles</span><span id="p-subs"></span></div>
+      <button id="p-zoom" class="pbtn text quiet" title="Picture size (Z)">Fit</button>
+      <button id="p-next" class="pbtn text" hidden>Next episode</button>
+      <button id="p-full" class="pbtn" aria-label="Fullscreen" title="Fullscreen (F)"></button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

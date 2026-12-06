@@ -1,0 +1,7 @@
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+*.db
+
+# Earlier UI draft, not used by the app
+ui-phase1/
