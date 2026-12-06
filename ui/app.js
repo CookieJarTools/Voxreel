@@ -465,9 +465,52 @@ function card(item) {
     h("span", { class: "card-title" }, item.title),
     progressBar(item.watchProgress),
     hideControl(item, () => node),
+    cardRating(item),
   );
   attachPreview(node, item);
   return node;
+}
+
+/**
+ * The like controls for a library title, on its card. The card is itself a
+ * button, so these are spans acting as buttons, and a press updates them in
+ * place rather than redrawing the page under the pointer.
+ */
+function cardRating(item) {
+  if (!item.inLibrary) return null;
+  const group = h("span", { class: "card-rate", role: "group", "aria-label": `Rate ${item.title}` });
+  const draw = () =>
+    group.replaceChildren(
+      ...RATINGS.map((choice) => {
+        const press = async (event) => {
+          event.stopPropagation();
+          event.preventDefault();
+          const next = item.myRating === choice.value ? 0 : choice.value;
+          try {
+            await api.setRating(item.id, next);
+          } catch (error) {
+            toast(String(error));
+            return;
+          }
+          item.myRating = next;
+          const known = state.known.get(item.id);
+          if (known) known.myRating = next;
+          draw();
+        };
+        return h(
+          "span",
+          {
+            class: `card-rate-btn${choice.flip ? " flip" : ""}`, role: "button", tabindex: "0", title: choice.label, "aria-label": choice.label,
+            "aria-pressed": String(item.myRating === choice.value),
+            onclick: press,
+            onkeydown: (event) => (event.key === "Enter" || event.key === " ") && press(event),
+          },
+          icon(choice.icon),
+        );
+      }),
+    );
+  draw();
+  return group;
 }
 
 /** The corner mark on a title that is not in the library: when it comes out, if it has not yet. */

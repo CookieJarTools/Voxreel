@@ -312,6 +312,19 @@ html.playing:has(.player.idle) .titlebar { opacity: 0; pointer-events: none; }
   opacity: 0; transform: scale(.9); transition: opacity .25s var(--ease), transform .25s var(--ease), background-color .2s var(--ease), color .2s var(--ease);
 }
 .card-hide .icon { width: 14px; height: 14px; }
+.card-rate {
+  position: absolute; right: 10px; bottom: 10px; z-index: 3; display: flex; gap: 2px; padding: 2px; border-radius: var(--r-pill);
+  background: rgba(11, 11, 14, .86); border: 1px solid rgba(255, 255, 255, .2);
+  opacity: 0; transform: translateY(4px); transition: opacity .25s var(--ease), transform .25s var(--ease);
+}
+.card:hover .card-rate, .card:focus-within .card-rate { opacity: 1; transform: none; }
+.card.previewing .card-rate { opacity: 0; pointer-events: none; }
+.card-rate-btn { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: #fff; cursor: pointer; transition: background-color .2s var(--ease), color .2s var(--ease), transform .2s var(--ease); }
+.card-rate-btn .icon { width: 15px; height: 15px; }
+.card-rate-btn.flip .icon { transform: rotate(180deg); }
+.card-rate-btn:hover { background: rgba(242, 240, 235, .18); }
+.card-rate-btn:active { transform: scale(.9); }
+.card-rate-btn[aria-pressed="true"] { color: var(--accent); background: rgba(242, 169, 59, .2); }
 .card:hover .card-hide, .card:focus-within .card-hide, .poster:hover .card-hide, .poster:focus-within .card-hide, .card-hide:focus-visible { opacity: 1; transform: none; }
 .card-hide:hover { background: rgba(242, 240, 235, .92); color: #101014; }
 .card.previewing .card-hide { opacity: 0; pointer-events: none; }
