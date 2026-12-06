@@ -589,6 +589,7 @@ async fn serve(app: &AppHandle, mut stream: TcpStream) -> std::io::Result<()> {
         ("GET", "downloads") => Some(online::downloads_page(app, request.query.contains_key("bare"))),
         ("POST", "get") => Some(online::get(app, &request.query).await),
         ("POST", "dl") => Some(online::download_action(app, &request.query).await),
+        ("POST", "hide") => Some(online::hide(app, &request.query)),
         ("POST", _) => return send(&mut stream, "404 Not Found", "text/plain", "", b"Not found").await,
         _ => None,
     };

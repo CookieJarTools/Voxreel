@@ -120,8 +120,16 @@ pub async fn online_title(app: &AppHandle, kind: &str, id: i64, fallback: &str) 
             .collect();
         format!("<h2>Get a season</h2><ul>{rows}</ul>")
     };
+    let wave = if owned.is_some() {
+        String::new()
+    } else {
+        format!(
+            "<form method=\"post\" action=\"/hide\"><input type=\"hidden\" name=\"kind\" value=\"{kind}\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><input type=\"hidden\" name=\"n\" value=\"{}\"><button class=\"btn small quiet\" style=\"margin-top:20px\">Not interested</button></form>",
+            escape(&meta.name)
+        )
+    };
     let body = format!(
-        "<div class=\"hero\"{backdrop}><h1>{}</h1></div><p class=\"facts\">{}</p>{in_library}<p class=\"note\">{}</p>{actions}{WAIT_SCRIPT}",
+        "<div class=\"hero\"{backdrop}><h1>{}</h1></div><p class=\"facts\">{}</p>{in_library}<p class=\"note\">{}</p>{actions}{wave}{WAIT_SCRIPT}",
         escape(&meta.name),
         facts.join(" · "),
         escape(&meta.overview)
@@ -348,6 +356,19 @@ pub async fn download_action(app: &AppHandle, form: &HashMap<String, String>) ->
     match done {
         Ok(()) => go("/downloads"),
         Err(error) => problem("That did not work", &error, "/downloads"),
+    }
+}
+
+/// "Not interested" from the phone: the title leaves Discover for good.
+pub fn hide(app: &AppHandle, form: &HashMap<String, String>) -> Reply {
+    let kind = if form.get("kind").map(String::as_str) == Some("show") { "show" } else { "movie" };
+    let Some(id) = form.get("id").and_then(|id| id.parse::<i64>().ok()).filter(|id| *id > 0) else {
+        return problem("That did not work", "The title to hide was not named.", "/discover");
+    };
+    let name = form.get("n").cloned().unwrap_or_default();
+    match crate::hide_title(tauri::Manager::state(app), kind.to_string(), id, name, true) {
+        Ok(()) => go("/discover"),
+        Err(error) => problem("That did not work", &error, "/discover"),
     }
 }
 

@@ -72,6 +72,13 @@ CREATE TABLE IF NOT EXISTS wanted (
     poster   TEXT,
     added_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS hidden (
+    kind    TEXT NOT NULL,
+    tmdb_id INTEGER NOT NULL,
+    name    TEXT NOT NULL DEFAULT '',
+    at      INTEGER NOT NULL,
+    PRIMARY KEY (kind, tmdb_id)
+);
 CREATE TABLE IF NOT EXISTS auto_fetched (
     key     TEXT NOT NULL,
     season  INTEGER NOT NULL,
@@ -700,6 +707,26 @@ pub struct Wanted {
     /// For a series: fetch every episode there is, not only new ones.
     #[serde(default)]
     pub everything: bool,
+}
+
+/// Titles the user said they are not interested in, as (kind, TMDB id).
+pub fn hidden(conn: &Connection) -> rusqlite::Result<std::collections::HashSet<(String, i64)>> {
+    let mut statement = conn.prepare("SELECT kind, tmdb_id FROM hidden")?;
+    let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+pub fn set_hidden(conn: &Connection, kind: &str, tmdb_id: i64, name: &str, hide: bool) -> rusqlite::Result<()> {
+    if hide {
+        conn.execute("INSERT OR REPLACE INTO hidden (kind, tmdb_id, name, at) VALUES (?1, ?2, ?3, ?4)", params![kind, tmdb_id, name, now()])?;
+    } else {
+        conn.execute("DELETE FROM hidden WHERE kind = ?1 AND tmdb_id = ?2", params![kind, tmdb_id])?;
+    }
+    Ok(())
+}
+
+pub fn clear_hidden(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM hidden", [])
 }
 
 pub fn wanted(conn: &Connection) -> rusqlite::Result<Vec<Wanted>> {

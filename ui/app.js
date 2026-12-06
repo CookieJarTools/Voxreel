@@ -1309,13 +1309,28 @@ function detailActions(item, detail) {
   const watched = single && h("button", { class: "btn glass", onclick: () => markWatched(single) }, single.watched ? "Mark unwatched" : "Mark watched");
   // Every button on one line (wrapping to a second when the window is narrow),
   // and any download in progress as its own block underneath.
-  const buttons = [play, find, getNew, more, auto, list, watched, item.inLibrary && ratingButtons(item)].filter(Boolean);
+  const notForMe = isApp && !item.inLibrary && item.tmdbId &&
+    h("button", { class: "btn glass", onclick: () => notInterested(item) }, "Not interested");
+  const buttons = [play, find, getNew, more, auto, list, watched, notForMe, item.inLibrary && ratingButtons(item)].filter(Boolean);
   return h(
     "div",
     { class: "detail-actions", id: "detail-actions" },
     buttons.length > 0 && h("div", { class: "action-row" }, buttons),
     download && downloadCard(item, download),
   );
+}
+
+/** Waves a title away for good: it leaves Discover and the new-release rows. */
+async function notInterested(item) {
+  try {
+    await api.hide(item);
+  } catch (error) {
+    toast(String(error));
+    return;
+  }
+  state.known.delete(item.id);
+  toast(`You will not be shown ${item.title} again. Hidden titles can be brought back in Settings.`);
+  back();
 }
 
 function episodeRow(item, detail, episode, index) {

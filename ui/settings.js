@@ -431,6 +431,17 @@ export function settingsScreen(libraryChanged) {
     await showRemote();
   }
 
+  const hiddenLine = h("div", { class: "status-line", role: "status" });
+  const countHidden = async () => {
+    const count = await call("hidden_count").catch(() => 0);
+    hiddenLine.textContent = count === 0 ? "Nothing is hidden." : `${count} hidden.`;
+  };
+  countHidden();
+  async function showHiddenAgain() {
+    const count = await call("unhide_all");
+    hiddenLine.textContent = count === 0 ? "Nothing was hidden." : `${count} brought back. They reappear the next time the rows refresh.`;
+  }
+
   async function exportBackup() {
     const path = await dialog.save({ title: "Save a Voxreel backup", defaultPath: `voxreel-backup-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: "Voxreel backup", extensions: ["json"] }] });
     if (!path) return;
@@ -573,6 +584,14 @@ export function settingsScreen(libraryChanged) {
       h("label", { class: "check", for: "remote-on" }, remoteOn, "Share my library on my home network"),
       remoteCode,
       remoteLine,
+    ),
+    h(
+      "section",
+      {},
+      h("h2", {}, "Hidden titles"),
+      h("p", { class: "hint" }, "Titles you marked Not interested are left out of Discover and the new-release rows."),
+      h("div", { class: "actions" }, h("button", { class: "btn small", onclick: showHiddenAgain }, "Show them all again")),
+      hiddenLine,
     ),
     h(
       "section",

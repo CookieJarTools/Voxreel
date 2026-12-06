@@ -204,6 +204,11 @@ const app = {
   },
 
   /** What came out lately, library titles included: [{ heading, kind, items }]; a series carries `aired`. */
+  /** "Not interested": keeps a title out of Discover and the new-release rows from now on. */
+  hide: (item, hide = true) => invoke("hide_title", { kind: backendKind(item), tmdbId: item.tmdbId, name: item.title, hide }),
+  hiddenCount: () => invoke("hidden_count"),
+  unhideAll: () => invoke("unhide_all"),
+
   async newReleases() {
     const rows = await invoke("new_releases");
     return rows.map((row) => {

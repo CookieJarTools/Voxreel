@@ -209,6 +209,10 @@ export const demo = {
     return show ? [{ titleId: show.id, season: 2, episode: 4, name: "The Long Way Round", airDate: "" }] : [];
   },
 
+  hide: async () => {},
+  hiddenCount: async () => 0,
+  unhideAll: async () => 0,
+
   async newReleases() {
     const today = new Date().toISOString().slice(0, 10);
     const shows = ONLINE.filter((t) => t.kind === SERIES).map((t, i) => ({ ...t, aired: { season: 2, episode: i + 3, name: "The Long Way Round", airDate: today } }));

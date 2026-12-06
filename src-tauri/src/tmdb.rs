@@ -294,7 +294,19 @@ pub async fn latest_aired(client: &reqwest::Client, key: &str, id: i64) -> anyho
 }
 
 /// One of TMDB's ready-made lists (trending, top rated, a discover query), all of one kind.
+/// A listed title with the extra facts needed to judge whether it suits someone.
+pub struct Listed {
+    pub found: Found,
+    pub genres: Vec<i64>,
+    pub votes: i64,
+    pub language: String,
+}
+
 pub async fn listing(client: &reqwest::Client, key: &str, kind: &'static str, path: &str, query: &[(&str, String)]) -> anyhow::Result<Vec<Found>> {
+    Ok(listing_detailed(client, key, kind, path, query).await?.into_iter().map(|listed| listed.found).collect())
+}
+
+pub async fn listing_detailed(client: &reqwest::Client, key: &str, kind: &'static str, path: &str, query: &[(&str, String)]) -> anyhow::Result<Vec<Listed>> {
     let (_, _, name_field, date_field) = endpoints(kind);
     let body = get(client, key, path, query).await?;
     let found = body["results"]
@@ -303,7 +315,7 @@ pub async fn listing(client: &reqwest::Client, key: &str, kind: &'static str, pa
         .unwrap_or(&[])
         .iter()
         .filter_map(|item| {
-            Some(Found {
+            let found = Found {
                 tmdb_id: item["id"].as_i64()?,
                 kind,
                 name: text(item, name_field)?,
@@ -313,6 +325,12 @@ pub async fn listing(client: &reqwest::Client, key: &str, kind: &'static str, pa
                 backdrop: text(item, "backdrop_path"),
                 rating: item["vote_average"].as_f64().unwrap_or(0.0),
                 anime: found_is_anime(item),
+            };
+            Some(Listed {
+                found,
+                genres: item["genre_ids"].as_array().map(|ids| ids.iter().filter_map(Value::as_i64).collect()).unwrap_or_default(),
+                votes: item["vote_count"].as_i64().unwrap_or(0),
+                language: text(item, "original_language").unwrap_or_default(),
             })
         })
         .collect();

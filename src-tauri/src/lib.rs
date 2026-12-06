@@ -509,7 +509,8 @@ async fn suggestions(app: AppHandle) -> Result<Vec<Suggested>, String> {
         }
     }
 
-    let owned: std::collections::HashSet<(String, i64)> = titles.iter().filter_map(|t| Some((t.kind.clone(), t.tmdb_id?))).collect();
+    let mut owned: std::collections::HashSet<(String, i64)> = titles.iter().filter_map(|t| Some((t.kind.clone(), t.tmdb_id?))).collect();
+    owned.extend(with_db(&state, db::hidden)?);
     let client = reqwest::Client::new();
     let mut scored: std::collections::HashMap<(String, i64), (Suggested, f64)> = std::collections::HashMap::new();
     for (seed, id, weight) in &seeds {
@@ -561,7 +562,9 @@ async fn similar(app: AppHandle, kind: String, tmdb_id: i64) -> Result<Vec<Disco
         return Ok(Vec::new());
     }
     let found = tmdb::recommendations(&reqwest::Client::new(), &key, &kind, tmdb_id).await.map_err(text)?;
-    let owned: std::collections::HashSet<(String, i64)> = with_db(&state, db::titles)?.iter().filter_map(|t| Some((t.kind.clone(), t.tmdb_id?))).collect();
+    let mut owned: std::collections::HashSet<(String, i64)> = with_db(&state, db::titles)?.iter().filter_map(|t| Some((t.kind.clone(), t.tmdb_id?))).collect();
+    // Titles waved away with "Not interested" stay away, like ones already owned.
+    owned.extend(with_db(&state, db::hidden)?);
     Ok(found
         .into_iter()
         .filter(|found| !owned.contains(&(found.kind.to_string(), found.tmdb_id)))
@@ -622,7 +625,9 @@ async fn discover(app: AppHandle) -> Result<Vec<DiscoverRow>, String> {
             rows
         }
     };
-    let owned: std::collections::HashSet<(String, i64)> = with_db(&state, db::titles)?.iter().filter_map(|t| Some((t.kind.clone(), t.tmdb_id?))).collect();
+    let mut owned: std::collections::HashSet<(String, i64)> = with_db(&state, db::titles)?.iter().filter_map(|t| Some((t.kind.clone(), t.tmdb_id?))).collect();
+    // Titles waved away with "Not interested" stay away, like ones already owned.
+    owned.extend(with_db(&state, db::hidden)?);
     Ok(rows
         .into_iter()
         .map(|mut row| {
@@ -683,9 +688,199 @@ const CINEMA_WITHIN_DAYS: i64 = 30;
 
 /// What came out lately: series with an episode in the last week (with the
 /// episode), films newly out to watch at home, and films new in cinemas.
+/// TMDB's numbers for the kinds of series there are.
+const TV_GENRES: [(i64, &str); 12] = [
+    (10759, "Action & Adventure"),
+    (16, "Animation"),
+    (35, "Comedy"),
+    (80, "Crime"),
+    (99, "Documentary"),
+    (18, "Drama"),
+    (10751, "Family"),
+    (10762, "Kids"),
+    (9648, "Mystery"),
+    (10765, "Sci-Fi & Fantasy"),
+    (10768, "War & Politics"),
+    (37, "Western"),
+];
+const KIDS: i64 = 10762;
+const FAMILY: i64 = 10751;
+const ANIMATION: i64 = 16;
+
+/// Which series genre a library title's genre counts towards. Films use
+/// their own names for some of the same things.
+fn series_genre(name: &str) -> Option<i64> {
+    let same = match name {
+        "Action" | "Adventure" => "Action & Adventure",
+        "Science Fiction" | "Fantasy" => "Sci-Fi & Fantasy",
+        "War" => "War & Politics",
+        "Thriller" => "Mystery",
+        other => other,
+    };
+    TV_GENRES.iter().find(|(_, genre)| *genre == same).map(|(id, _)| *id)
+}
+
+/// What the library says the user likes, as a weight from 0 to 1 per genre.
+struct Taste {
+    weights: HashMap<i64, f64>,
+}
+
+impl Taste {
+    /// Built from anime only, or from everything else: liking anime says
+    /// little about wanting cartoons, and the other way round.
+    fn of(titles: &[db::Title], anime: bool) -> Self {
+        let mut weights: HashMap<i64, f64> = HashMap::new();
+        for title in titles.iter().filter(|title| title.anime == anime) {
+            // Having it counts a little; rating, listing or watching it counts more.
+            let weight = if title.my_rating < 0 { -1.0 } else { 1.0 + taste_weight(title) };
+            let mut seen = std::collections::HashSet::new();
+            for genre in title.genres.iter().filter_map(|name| series_genre(name)).filter(|genre| seen.insert(*genre)) {
+                *weights.entry(genre).or_insert(0.0) += weight;
+            }
+        }
+        // Every anime is animation, so that genre says nothing within anime.
+        if anime {
+            weights.remove(&ANIMATION);
+        }
+        let most = weights.values().copied().fold(0.0, f64::max);
+        weights.retain(|_, weight| *weight > 0.0);
+        if most > 0.0 {
+            weights.values_mut().for_each(|weight| *weight /= most);
+        }
+        Self { weights }
+    }
+
+    fn known(&self) -> bool {
+        !self.weights.is_empty()
+    }
+
+    /// How well a set of genres fits, 0 to 1: the average liking across them.
+    fn fit(&self, genres: &[i64], anime: bool) -> f64 {
+        let counted: Vec<i64> = genres.iter().copied().filter(|genre| !(anime && *genre == ANIMATION)).collect();
+        if counted.is_empty() {
+            return 0.0;
+        }
+        counted.iter().map(|genre| self.weights.get(genre).copied().unwrap_or(0.0)).sum::<f64>() / counted.len() as f64
+    }
+
+    /// The best-liked genres, for asking the catalogue for those directly.
+    fn favourites(&self, count: usize) -> Vec<i64> {
+        let mut ranked: Vec<(i64, f64)> = self.weights.iter().map(|(genre, weight)| (*genre, *weight)).collect();
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        ranked.into_iter().take(count).map(|(genre, _)| genre).collect()
+    }
+}
+
+/// From this fit up a series counts as the viewer's kind of thing.
+const FIT_NEEDED: f64 = 0.4;
+/// One that is not their kind of thing must be rated at least this well,
+/// and must not have been running longer than this many years.
+const RATING_NEEDED_OTHERWISE: f64 = 7.2;
+const OLDEST_OTHERWISE: i32 = 12;
+/// Fewer ratings than this and the series is too obscure to judge.
+const VOTES_NEEDED: i64 = 100;
+/// A series not in English needs to be this widely rated to be offered.
+const VOTES_NEEDED_ABROAD: i64 = 500;
+const RATING_NEEDED: f64 = 6.5;
+const NEW_EPISODES_SHOWN: usize = 20;
+
+/// Series that aired an episode this week, chosen for this library: the
+/// catalogue's own "most popular" is mostly decades-old dailies, children's
+/// programmes and procedurals from everywhere, whatever the viewer likes.
+async fn aired_for_taste(key: &str, anime: bool, taste: &Taste, owned: &std::collections::HashSet<i64>) -> Vec<tmdb::Found> {
+    let base = |extra: Vec<(&'static str, String)>| {
+        let mut query = vec![
+            ("air_date.gte", day(EPISODES_WITHIN_DAYS)),
+            ("air_date.lte", day(0)),
+            ("sort_by", "popularity.desc".to_string()),
+            // Daily news, talk, reality and soaps would otherwise fill the row.
+            ("without_genres", "10763,10767,10764,10766".to_string()),
+        ];
+        if anime {
+            query.extend([("with_genres", "16".to_string()), ("with_original_language", "ja".to_string())]);
+        }
+        query.extend(extra);
+        query
+    };
+    // The popular ones, plus (for everything but anime) a second look at the favourite genres.
+    let mut asks: Vec<Vec<(&'static str, String)>> = (1..=3).map(|page| base(vec![("page", page.to_string())])).collect();
+    let favourites = taste.favourites(2);
+    if !anime && !favourites.is_empty() {
+        let liked = favourites.iter().map(i64::to_string).collect::<Vec<_>>().join("|");
+        asks.extend((1..=2).map(|page| base(vec![("with_genres", liked.clone()), ("page", page.to_string())])));
+    }
+    let tasks: Vec<_> = asks
+        .into_iter()
+        .map(|query| {
+            let key = key.to_string();
+            tauri::async_runtime::spawn(async move { tmdb::listing_detailed(&reqwest::Client::new(), &key, "show", "/discover/tv", &query).await.unwrap_or_default() })
+        })
+        .collect();
+    let this_year: i32 = day(0).get(..4).and_then(|year| year.parse().ok()).unwrap_or(2026);
+    let mut seen = std::collections::HashSet::new();
+    let mut scored: Vec<(f64, tmdb::Found)> = Vec::new();
+    for task in tasks {
+        for listed in task.await.unwrap_or_default() {
+            let mine = owned.contains(&listed.found.tmdb_id);
+            if listed.found.anime != anime || !seen.insert(listed.found.tmdb_id) {
+                continue;
+            }
+            let fit = taste.fit(&listed.genres, anime);
+            // A series already in the library is always worth knowing about.
+            if !mine {
+                let childish = listed.genres.contains(&KIDS) || (anime && listed.genres.contains(&FAMILY));
+                let cartoon = !anime && listed.genres.contains(&ANIMATION) && !taste.weights.contains_key(&ANIMATION);
+                let known_enough = listed.votes >= if listed.language == "en" || anime { VOTES_NEEDED } else { VOTES_NEEDED_ABROAD };
+                // Outside their taste only the well-regarded and reasonably recent get through:
+                // that drops the procedurals and cartoons that have aired weekly for decades.
+                let theirs = !taste.known() || fit >= FIT_NEEDED;
+                let age = this_year - listed.found.year.unwrap_or(this_year);
+                let worth_it = theirs || (listed.found.rating >= RATING_NEEDED_OTHERWISE && age <= OLDEST_OTHERWISE);
+                if childish || cartoon || !known_enough || listed.found.rating < RATING_NEEDED || !worth_it {
+                    continue;
+                }
+            }
+            let recent = listed.found.year.is_some_and(|year| this_year - year <= 2);
+            let score = fit * 3.0 + (listed.found.rating - 7.0) * 0.4 + (listed.votes.max(1) as f64).log10() * 0.15 + if recent { 0.3 } else { 0.0 } + if mine { 4.0 } else { 0.0 };
+            scored.push((score, listed.found));
+        }
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.into_iter().take(NEW_EPISODES_SHOWN).map(|(_, found)| found).collect()
+}
+
+#[tauri::command]
+fn hide_title(state: State<AppState>, kind: String, tmdb_id: i64, name: String, hide: bool) -> Result<(), String> {
+    with_db(&state, |conn| db::set_hidden(conn, &kind, tmdb_id, &name, hide))?;
+    // The suggestions were worked out with it still in.
+    *state.suggestions.lock().map_err(text)? = None;
+    Ok(())
+}
+
+#[tauri::command]
+fn hidden_count(state: State<AppState>) -> Result<usize, String> {
+    Ok(with_db(&state, db::hidden)?.len())
+}
+
+#[tauri::command]
+fn unhide_all(state: State<AppState>) -> Result<usize, String> {
+    *state.suggestions.lock().map_err(text)? = None;
+    with_db(&state, db::clear_hidden)
+}
+
 /// Titles the library has are kept, so a new episode of one shows up too.
 #[tauri::command]
 async fn new_releases(app: AppHandle) -> Result<Vec<ReleaseRow>, String> {
+    let hidden = with_db(&app.state::<AppState>(), db::hidden)?;
+    let mut rows = all_new_releases(app).await?;
+    for row in &mut rows {
+        row.items.retain(|item| !hidden.contains(&(item.found.kind.to_string(), item.found.tmdb_id)));
+    }
+    rows.retain(|row| !row.items.is_empty());
+    Ok(rows)
+}
+
+async fn all_new_releases(app: AppHandle) -> Result<Vec<ReleaseRow>, String> {
     let state = app.state::<AppState>();
     let key = with_db(&state, |conn| db::setting(conn, "tmdb_key"))?.unwrap_or_default();
     if key.is_empty() {
@@ -727,9 +922,14 @@ async fn new_releases(app: AppHandle) -> Result<Vec<ReleaseRow>, String> {
         .map(|(heading, kind, fetch_kind, path, query)| {
             let (key, app) = (key.clone(), app.clone());
             tauri::async_runtime::spawn(async move {
-                let mut found = tmdb::listing(&reqwest::Client::new(), &key, fetch_kind, path, &query).await.unwrap_or_default();
-                // Anime has a row of its own.
-                found.retain(|found| kind != "show" || !found.anime);
+                let found = if fetch_kind == "show" {
+                    let titles = with_db(&app.state::<AppState>(), db::titles).unwrap_or_default();
+                    let owned = titles.iter().filter(|title| title.kind == "show").filter_map(|title| title.tmdb_id).collect();
+                    let anime = kind == "anime";
+                    aired_for_taste(&key, anime, &Taste::of(&titles, anime), &owned).await
+                } else {
+                    tmdb::listing(&reqwest::Client::new(), &key, fetch_kind, path, &query).await.unwrap_or_default()
+                };
                 let lookups: Vec<_> = found
                     .into_iter()
                     .map(|found| {
@@ -948,7 +1148,9 @@ async fn platform_rows(app: AppHandle, platform: String) -> Result<Vec<DiscoverR
             })
         })
         .collect();
-    let owned: std::collections::HashSet<(String, i64)> = with_db(&state, db::titles)?.iter().filter_map(|t| Some((t.kind.clone(), t.tmdb_id?))).collect();
+    let mut owned: std::collections::HashSet<(String, i64)> = with_db(&state, db::titles)?.iter().filter_map(|t| Some((t.kind.clone(), t.tmdb_id?))).collect();
+    // Titles waved away with "Not interested" stay away, like ones already owned.
+    owned.extend(with_db(&state, db::hidden)?);
     let mut rows = Vec::new();
     for task in tasks {
         let mut row = task.await.map_err(text)?.map_err(text)?;
@@ -1348,6 +1550,9 @@ pub fn run() {
             season_count,
             discover,
             new_releases,
+            hide_title,
+            hidden_count,
+            unhide_all,
             extras::collection,
             extras::disk_space,
             extras::upcoming,
