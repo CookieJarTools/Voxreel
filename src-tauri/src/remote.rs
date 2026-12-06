@@ -236,7 +236,7 @@ const STYLE: &str = "\
 *{box-sizing:border-box}html{-webkit-text-size-adjust:100%}\
 body{margin:0;background:#0b0b0e;color:#f2f0eb;font:16px/1.45 system-ui,sans-serif;padding-bottom:calc(64px + env(safe-area-inset-bottom))}\
 a{color:inherit;text-decoration:none}h1,h2,p{margin:0}\
-.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;padding:10px 16px;background:rgba(11,11,14,.94);border-bottom:1px solid #26262c}\
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;padding:calc(10px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 10px calc(16px + env(safe-area-inset-left));background:rgba(11,11,14,.94);border-bottom:1px solid #26262c}\
 .brand{font-weight:800;font-size:19px;color:#e0a030;flex:none}\
 .find{flex:1;display:flex;min-width:0}\
 .find input{flex:1;min-width:0;height:44px;padding:0 14px;font:inherit;color:inherit;background:#16161b;border:1px solid #3a3a42;border-radius:22px}\
@@ -286,7 +286,16 @@ video{display:block;width:calc(100% + 32px);margin:0 -16px 12px;max-height:75vh;
 video::cue{font-size:1.1em;background:rgba(0,0,0,.6)}\
 .pin label{align-self:center}.pin{flex-wrap:wrap;align-items:center;margin-bottom:8px}\
 @media(min-width:700px){body{padding-bottom:0}.tabs{position:static;border:0;background:none;padding:0;order:2;flex:none}.tabs a{flex:none;flex-direction:row;min-height:44px;padding:0 14px;font-size:15px;gap:8px}.tabs svg{display:none}.top{flex-wrap:wrap}.find{order:3;max-width:320px;margin-left:auto}main{padding:24px;max-width:1200px;margin:0 auto}.hero{margin:-24px -24px 20px;min-height:300px;padding:24px}.grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}.row .card{width:150px}.row .wide{width:280px}.row,.chips{margin-left:0;margin-right:0;padding-left:0;padding-right:0}video{width:100%;margin:0 0 12px}}\
+.backnav{display:none;flex:none;width:36px;height:36px;margin:0 -6px 0 -8px;border-radius:50%;place-items:center;color:#f2f0eb}.backnav svg{width:22px;height:22px;fill:currentColor}\
+html{background:#0b0b0e}body{-webkit-tap-highlight-color:transparent;overscroll-behavior-y:none}\
+@media(display-mode:standalone){.backnav{display:grid}.top,.tabs{-webkit-user-select:none;user-select:none}a,button{-webkit-touch-callout:none}}\
 @media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}";
+
+/// The picture and description a phone uses when the page is added to its
+/// home screen. Neither says anything about the library, so both are served
+/// without the PIN: the phone fetches them outside the signed-in page.
+const PHONE_ICON: &[u8] = include_bytes!("../icons/phone.png");
+const MANIFEST: &str = r##"{"name":"Voxreel","short_name":"Voxreel","start_url":"/","scope":"/","display":"standalone","orientation":"any","background_color":"#0b0b0e","theme_color":"#0b0b0e","icons":[{"src":"/icon.png","sizes":"512x512","type":"image/png","purpose":"any"}]}"##;
 
 const TABS: [(&str, &str, &str, &str); 6] = [
     ("home", "/", "Home", "M12 3 3 11h2v9h5v-6h4v6h5v-9h2z"),
@@ -311,13 +320,13 @@ pub(crate) fn page(title: &str, active: Option<&str>, search: &str, body: &str) 
                 })
                 .collect();
             format!(
-                "<header class=\"top\"><a class=\"brand\" href=\"/\">Voxreel</a><form class=\"find\" action=\"/search\" role=\"search\"><input type=\"search\" name=\"q\" value=\"{}\" placeholder=\"Search your library\" aria-label=\"Search your library\" autocomplete=\"off\" enterkeyhint=\"search\"></form><nav class=\"tabs\" aria-label=\"Sections\">{tabs}</nav></header>",
+                "<header class=\"top\"><a class=\"backnav\" href=\"/\" onclick=\"history.back();return false\" aria-label=\"Back\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z\"/></svg></a><a class=\"brand\" href=\"/\">Voxreel</a><form class=\"find\" action=\"/search\" role=\"search\"><input type=\"search\" name=\"q\" value=\"{}\" placeholder=\"Search your library\" aria-label=\"Search your library\" autocomplete=\"off\" enterkeyhint=\"search\"></form><nav class=\"tabs\" aria-label=\"Sections\">{tabs}</nav></header>",
                 escape(search)
             )
         }
     };
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><meta name=\"mobile-web-app-capable\" content=\"yes\"><meta name=\"apple-mobile-web-app-capable\" content=\"yes\"><meta name=\"apple-mobile-web-app-title\" content=\"Voxreel\"><meta name=\"theme-color\" content=\"#0b0b0e\"><title>{} · Voxreel</title><style>{STYLE}</style></head><body>{chrome}<main>{body}</main></body></html>",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><meta name=\"mobile-web-app-capable\" content=\"yes\"><meta name=\"apple-mobile-web-app-capable\" content=\"yes\"><meta name=\"apple-mobile-web-app-title\" content=\"Voxreel\"><meta name=\"apple-mobile-web-app-status-bar-style\" content=\"black-translucent\"><meta name=\"theme-color\" content=\"#0b0b0e\"><link rel=\"manifest\" href=\"/manifest.webmanifest\"><link rel=\"apple-touch-icon\" href=\"/icon.png\"><link rel=\"icon\" href=\"/icon.png\"><title>{} · Voxreel</title><style>{STYLE}</style></head><body>{chrome}<main>{body}</main></body></html>",
         escape(title)
     )
     .into_bytes()
@@ -556,6 +565,13 @@ async fn serve(app: &AppHandle, mut stream: TcpStream) -> std::io::Result<()> {
     let Some(request) = read_request(&mut stream).await else {
         return send(&mut stream, "400 Bad Request", "text/plain", "", b"Bad request").await;
     };
+    match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/icon.png") | ("GET", "/apple-touch-icon.png") | ("GET", "/apple-touch-icon-precomposed.png") => {
+            return send(&mut stream, "200 OK", "image/png", "", PHONE_ICON).await;
+        }
+        ("GET", "/manifest.webmanifest") => return send(&mut stream, "200 OK", "application/manifest+json", "", MANIFEST.as_bytes()).await,
+        _ => {}
+    }
     let pin = pin(app);
     let cookie_ok = request.headers.get("cookie").is_some_and(|cookie| cookie.split(';').any(|part| part.trim() == format!("voxreel={pin}")));
     if !cookie_ok {
