@@ -3,6 +3,7 @@
 //! needs the PIN shown there. Files are sent as they are: nothing is
 //! converted, so a device plays only what its browser can decode.
 
+use crate::remote_online as online;
 use crate::{db, AppState};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -14,8 +15,11 @@ use tokio::net::{TcpListener, TcpStream};
 pub const PORT: u16 = 8765;
 const CHECK_EVERY: Duration = Duration::from_secs(3);
 const HEAD_LIMIT: usize = 16 * 1024;
+const FORM_LIMIT: usize = 8 * 1024;
+/// A phone that gave the PIN once is remembered for this long, counted from its last visit.
+const REMEMBERED: u64 = 365 * 24 * 60 * 60;
 const CHUNK: usize = 256 * 1024;
-const IMAGE_BASE: &str = "https://image.tmdb.org/t/p/w342";
+pub(crate) const IMAGE_BASE: &str = "https://image.tmdb.org/t/p/w342";
 const HTML: &str = "text/html; charset=utf-8";
 
 fn setting(app: &AppHandle, key: &str) -> Option<String> {
@@ -142,6 +146,7 @@ pub fn spawn(app: AppHandle) {
 }
 
 struct Request {
+    method: String,
     path: String,
     query: HashMap<String, String>,
     headers: HashMap<String, String>,
@@ -178,20 +183,38 @@ async fn read_request(stream: &mut TcpStream) -> Option<Request> {
         }
         head.extend_from_slice(&buffer[..read]);
     }
-    let head = String::from_utf8_lossy(&head).to_string();
+    let raw = head;
+    let split = raw.windows(4).position(|window| window == b"\r\n\r\n")? + 4;
+    let head = String::from_utf8_lossy(&raw[..split]).to_string();
     let mut lines = head.split("\r\n");
     let mut first = lines.next()?.split(' ');
-    if first.next()? != "GET" {
+    let method = first.next()?.to_string();
+    if method != "GET" && method != "POST" {
         return None;
     }
     let target = first.next()?;
     let (path, query_text) = target.split_once('?').unwrap_or((target, ""));
-    let query = query_text.split('&').filter_map(|pair| pair.split_once('=')).map(|(key, value)| (decode(key), decode(value))).collect();
-    let headers = lines.filter_map(|line| line.split_once(':')).map(|(name, value)| (name.trim().to_lowercase(), value.trim().to_string())).collect();
-    Some(Request { path: decode(path), query, headers })
+    let pairs = |text: &str| -> Vec<(String, String)> { text.split('&').filter_map(|pair| pair.split_once('=')).map(|(key, value)| (decode(key), decode(value))).collect() };
+    let mut query: HashMap<String, String> = pairs(query_text).into_iter().collect();
+    let headers: HashMap<String, String> = lines.filter_map(|line| line.split_once(':')).map(|(name, value)| (name.trim().to_lowercase(), value.trim().to_string())).collect();
+    if method == "POST" {
+        // A small form: whatever followed the headers, plus the rest up to its stated length.
+        let length = headers.get("content-length").and_then(|length| length.parse::<usize>().ok()).filter(|length| *length <= FORM_LIMIT)?;
+        let mut form = raw[split..].to_vec();
+        while form.len() < length {
+            let read = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buffer)).await.ok()?.ok()?;
+            if read == 0 {
+                return None;
+            }
+            form.extend_from_slice(&buffer[..read]);
+        }
+        form.truncate(length);
+        query.extend(pairs(&String::from_utf8_lossy(&form)));
+    }
+    Some(Request { method, path: decode(path), query, headers })
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
@@ -242,20 +265,31 @@ li small{flex:none;font-size:12px;color:#9a978f}li small.on{color:#e0a030}\
 video{display:block;width:calc(100% + 32px);margin:0 -16px 12px;max-height:75vh;background:#000}\
 .back{display:inline-flex;align-items:center;min-height:44px;color:#e0a030;font-weight:600}\
 .pin{display:flex;gap:10px;margin-top:16px}.pin input{width:9em;height:48px;padding:0 14px;font:inherit;color:inherit;background:#16161b;border:1px solid #3a3a42;border-radius:10px}.pin .btn{margin:0}\
+.tabs a{font-size:11px}\
+.wait{margin:12px 0;padding:12px 14px;border-radius:10px;background:#1b1b21;border:1px solid #3a3a42;color:#f2f0eb}.wait[hidden]{display:none}\
+.src,.dl{padding:14px 0;border-bottom:1px solid #26262c}.src{display:flex;align-items:center;gap:12px}.src>div{flex:1;min-width:0}\
+.src strong,.dl strong{display:block}.rel{display:block;font-size:12px;color:#77746d;overflow-wrap:anywhere}\
+.tag{display:inline-block;margin-left:8px;padding:2px 8px;border-radius:10px;background:#e0a030;color:#101014;font-size:11px;font-weight:700;vertical-align:middle}\
+.warn{display:block;margin-top:4px;font-size:13px;color:#f0a090}\
+.btn.small{min-height:44px;padding:0 14px;margin:0;font-size:14px;flex:none}.btn.quiet{background:#26262c;color:#f2f0eb}\
+.wide-bar{position:static;display:block;height:6px;border-radius:3px;overflow:hidden;margin:8px 0 6px}\
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.acts form{margin:0}\
+.pin label{align-self:center}.pin{flex-wrap:wrap;align-items:center;margin-bottom:8px}\
 @media(min-width:700px){body{padding-bottom:0}.tabs{position:static;border:0;background:none;padding:0;order:2;flex:none}.tabs a{flex:none;flex-direction:row;min-height:44px;padding:0 14px;font-size:15px;gap:8px}.tabs svg{display:none}.top{flex-wrap:wrap}.find{order:3;max-width:320px;margin-left:auto}main{padding:24px;max-width:1200px;margin:0 auto}.hero{margin:-24px -24px 20px;min-height:300px;padding:24px}.grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}.row .card{width:150px}.row .wide{width:280px}.row,.chips{margin-left:0;margin-right:0;padding-left:0;padding-right:0}video{width:100%;margin:0 0 12px}}\
 @media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}";
 
-const TABS: [(&str, &str, &str, &str); 5] = [
+const TABS: [(&str, &str, &str, &str); 6] = [
     ("home", "/", "Home", "M12 3 3 11h2v9h5v-6h4v6h5v-9h2z"),
     ("films", "/films", "Films", "M4 4h16v16H4zM6 6v2h2V6zm10 0v2h2V6zM6 11v2h2v-2zm10 0v2h2v-2zM6 16v2h2v-2zm10 0v2h2v-2zM10 6v12h4V6z"),
     ("shows", "/shows", "Shows", "M3 5h18v12H3zm2 2v8h14V7zm3 12h8v2H8z"),
     ("anime", "/anime", "Anime", "M12 2l2.6 6.3 6.8.5-5.2 4.4 1.6 6.6L12 16.3 6.2 19.8l1.6-6.6L2.6 8.8l6.8-.5z"),
-    ("search", "/search", "Search", "M10 3a7 7 0 0 1 5.6 11.2l5 5-1.4 1.4-5-5A7 7 0 1 1 10 3zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10z"),
+    ("discover", "/discover", "Discover", "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16zm4 4-5.5 2.5L8 16l5.5-2.5z"),
+    ("downloads", "/downloads", "Downloads", "M11 4h2v8.2l3.3-3.3 1.4 1.4L12 16l-5.7-5.7 1.4-1.4 3.3 3.3zM5 18h14v2H5z"),
 ];
 
 /// A whole page. `active` names the tab to mark; pages before the PIN is
 /// given pass `None` and get no navigation at all.
-fn page(title: &str, active: Option<&str>, search: &str, body: &str) -> Vec<u8> {
+pub(crate) fn page(title: &str, active: Option<&str>, search: &str, body: &str) -> Vec<u8> {
     let chrome = match active {
         None => "<header class=\"top\"><span class=\"brand\">Voxreel</span></header>".to_string(),
         Some(active) => {
@@ -279,7 +313,7 @@ fn page(title: &str, active: Option<&str>, search: &str, body: &str) -> Vec<u8> 
     .into_bytes()
 }
 
-fn art(path: Option<&str>, name: &str, progress: Option<f64>) -> String {
+pub(crate) fn art(path: Option<&str>, name: &str, progress: Option<f64>) -> String {
     let picture = match path {
         Some(path) => format!("<img loading=\"lazy\" alt=\"\" src=\"{IMAGE_BASE}{}\">", escape(path)),
         None => format!("<b>{}</b>", escape(name)),
@@ -317,7 +351,7 @@ fn resume_card(resume: &db::Resume) -> String {
     )
 }
 
-fn shelf(heading: &str, more: Option<&str>, cards: String) -> String {
+pub(crate) fn shelf(heading: &str, more: Option<&str>, cards: String) -> String {
     if cards.is_empty() {
         return String::new();
     }
@@ -333,7 +367,7 @@ fn grid(titles: &[&db::Title], empty: &str) -> String {
 }
 
 /// For an address: keeps letters, digits and a few safe marks, escapes the rest.
-fn encode(text: &str) -> String {
+pub(crate) fn encode(text: &str) -> String {
     text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect()
 }
 
@@ -382,7 +416,7 @@ fn home(app: &AppHandle, titles: &[db::Title]) -> Vec<u8> {
     page("Home", Some("home"), "", &body)
 }
 
-fn search(titles: &[db::Title], query: &str) -> Vec<u8> {
+fn search(titles: &[db::Title], query: &str, online: &str) -> Vec<u8> {
     let wanted = query.trim().to_lowercase();
     let body = if wanted.is_empty() {
         "<h1>Search</h1><p class=\"note\">Type a title in the box above.</p>".to_string()
@@ -390,9 +424,9 @@ fn search(titles: &[db::Title], query: &str) -> Vec<u8> {
         let mut found: Vec<&db::Title> = titles.iter().filter(|title| title.name.to_lowercase().contains(&wanted)).collect();
         // Names that start with what was typed come first.
         found.sort_by_key(|title| !title.name.to_lowercase().starts_with(&wanted));
-        format!("<h1>Results for “{}”</h1>{}", escape(query.trim()), grid(&found, "Nothing in your library matches that. Check the spelling, or look for it in Voxreel on the computer."))
+        format!("<h1>Results for “{}”</h1>{}", escape(query.trim()), if found.is_empty() && !online.is_empty() { "<p class=\"note\">Nothing in your library matches that.</p>".to_string() } else { grid(&found, "Nothing matches that, in your library or online. Check the spelling.") } + online)
     };
-    page("Search", Some("search"), query, &body)
+    page("Search", Some(""), query, &body)
 }
 
 const PLAY_ICON: &str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M7 4v16l13-8z\"/></svg>";
@@ -442,7 +476,7 @@ fn title_page(title: &db::Title, files: &[db::MediaFile]) -> Vec<u8> {
         ("movie", _) => "films",
         _ => "shows",
     };
-    let body = format!("<div class=\"hero\"{backdrop}><h1>{}</h1></div><p class=\"facts\">{}</p>{play}<p class=\"note\">{}</p>{list}", escape(&title.name), facts.join(" · "), escape(&title.overview));
+    let body = format!("<div class=\"hero\"{backdrop}><h1>{}</h1></div><p class=\"facts\">{}</p>{play}<p class=\"note\">{}</p>{list}{}", escape(&title.name), facts.join(" · "), escape(&title.overview), online::get_more_link(title));
     page(&title.name, Some(section), "", &body)
 }
 
@@ -457,7 +491,7 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
-fn with_db<T>(app: &AppHandle, run: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>) -> Option<T> {
+pub(crate) fn with_db<T>(app: &AppHandle, run: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>) -> Option<T> {
     let state = app.state::<AppState>();
     let conn = state.db.lock().ok()?;
     run(&conn).ok()
@@ -502,6 +536,10 @@ async fn send_file(stream: &mut TcpStream, path: &str, range: Option<&str>) -> s
     Ok(())
 }
 
+fn remember(pin: &str) -> String {
+    format!("Set-Cookie: voxreel={pin}; Path=/; Max-Age={REMEMBERED}; HttpOnly; SameSite=Lax\r\n")
+}
+
 async fn serve(app: &AppHandle, mut stream: TcpStream) -> std::io::Result<()> {
     let Some(request) = read_request(&mut stream).await else {
         return send(&mut stream, "400 Bad Request", "text/plain", "", b"Bad request").await;
@@ -510,7 +548,9 @@ async fn serve(app: &AppHandle, mut stream: TcpStream) -> std::io::Result<()> {
     let cookie_ok = request.headers.get("cookie").is_some_and(|cookie| cookie.split(';').any(|part| part.trim() == format!("voxreel={pin}")));
     if !cookie_ok {
         if request.query.get("pin").map(String::as_str) == Some(pin.as_str()) {
-            let cookie = format!("Set-Cookie: voxreel={pin}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict\r\nLocation: /\r\n");
+            // Lax, not Strict: the phone must still be recognised when the page is
+            // opened from a QR code, a bookmark or a link in another app.
+            let cookie = format!("{}Location: /\r\n", remember(&pin));
             return send(&mut stream, "303 See Other", "text/plain", &cookie, b"").await;
         }
         // A wrong guess waits a moment, which makes trying every PIN impractical.
@@ -520,10 +560,33 @@ async fn serve(app: &AppHandle, mut stream: TcpStream) -> std::io::Result<()> {
         let form = "<h1>Enter the PIN</h1><p class=\"note\">It is shown in Voxreel on the computer: press Watch on phone in the title bar.</p><form class=\"pin\" method=\"get\" action=\"/\"><input name=\"pin\" inputmode=\"numeric\" autocomplete=\"off\" aria-label=\"PIN\" autofocus><button class=\"btn\">Open library</button></form>";
         return send(&mut stream, "401 Unauthorized", HTML, "", &page("PIN", None, "", form)).await;
     }
+    // A form must come from this page itself, never from another site open on the phone.
+    if request.method == "POST" {
+        let host = request.headers.get("host").map(String::as_str).unwrap_or("");
+        let same = request.headers.get("origin").is_none_or(|origin| origin.split("://").nth(1) == Some(host));
+        if !same {
+            return send(&mut stream, "403 Forbidden", "text/plain", "", b"Forbidden").await;
+        }
+    }
+    // Each visit renews the reminder, so a phone in regular use is never asked again.
+    let keep = remember(&pin);
     let parts: Vec<&str> = request.path.trim_matches('/').split('/').collect();
+    let online = match (request.method.as_str(), parts.first().copied().unwrap_or("")) {
+        ("GET", "discover") => Some(online::discover(app).await),
+        ("GET", "d") => Some(online::online_title(app, parts.get(1).copied().unwrap_or(""), parts.get(2).and_then(|id| id.parse().ok()).unwrap_or(0), request.query.get("n").map(String::as_str).unwrap_or("")).await),
+        ("GET", "s") => Some(online::sources(app, &request.query).await),
+        ("GET", "downloads") => Some(online::downloads_page(app, request.query.contains_key("bare"))),
+        ("POST", "get") => Some(online::get(app, &request.query).await),
+        ("POST", "dl") => Some(online::download_action(app, &request.query).await),
+        ("POST", _) => return send(&mut stream, "404 Not Found", "text/plain", "", b"Not found").await,
+        _ => None,
+    };
+    if let Some(reply) = online {
+        return send(&mut stream, reply.status, HTML, &format!("{keep}{}", reply.extra), &reply.body).await;
+    }
     let id = parts.get(1).and_then(|id| id.parse::<i64>().ok());
     match (parts.first().copied().unwrap_or(""), id) {
-        ("", _) => send(&mut stream, "200 OK", HTML, "", &home(app, &with_db(app, db::titles).unwrap_or_default())).await,
+        ("", _) => send(&mut stream, "200 OK", HTML, &keep, &home(app, &with_db(app, db::titles).unwrap_or_default())).await,
         (key @ ("films" | "shows" | "anime"), _) => {
             let heading = match key {
                 "films" => "Films",
@@ -535,7 +598,9 @@ async fn serve(app: &AppHandle, mut stream: TcpStream) -> std::io::Result<()> {
         }
         ("search", _) => {
             let titles = with_db(app, db::titles).unwrap_or_default();
-            send(&mut stream, "200 OK", HTML, "", &search(&titles, request.query.get("q").map(String::as_str).unwrap_or(""))).await
+            let query = request.query.get("q").map(String::as_str).unwrap_or("");
+            let more = online::online_results(app, query).await;
+            send(&mut stream, "200 OK", HTML, "", &search(&titles, query, &more)).await
         }
         ("t", Some(id)) => {
             let Some(Some(title)) = with_db(app, |conn| db::title(conn, id)) else {

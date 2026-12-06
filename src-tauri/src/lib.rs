@@ -12,6 +12,7 @@ mod tmdb;
 mod trailer;
 mod extras;
 mod remote;
+mod remote_online;
 mod subtitles;
 mod vpn;
 mod vpn_setup;
