@@ -196,6 +196,10 @@ pub struct Aired {
     pub episode: i64,
     pub name: String,
     pub air_date: String,
+    /// A frame from the episode, as the catalogue's picture path.
+    pub still: Option<String>,
+    /// Minutes, when the catalogue knows.
+    pub runtime: Option<i64>,
 }
 
 /// Someone who appears in a title.
@@ -287,6 +291,8 @@ pub async fn season_episodes(client: &reqwest::Client, key: &str, id: i64, seaso
                 episode: episode["episode_number"].as_i64()?,
                 name: text(episode, "name").unwrap_or_default(),
                 air_date: text(episode, "air_date").unwrap_or_default(),
+                still: text(episode, "still_path"),
+                runtime: episode["runtime"].as_i64().filter(|minutes| *minutes > 0),
             })
         })
         .collect())
@@ -300,6 +306,8 @@ pub async fn latest_aired(client: &reqwest::Client, key: &str, id: i64) -> anyho
         episode,
         name: text(last, "name").unwrap_or_default(),
         air_date: text(last, "air_date").unwrap_or_default(),
+        still: text(last, "still_path"),
+        runtime: last["runtime"].as_i64().filter(|minutes| *minutes > 0),
     }))
 }
 
@@ -411,10 +419,61 @@ pub async fn next_airing(client: &reqwest::Client, key: &str, id: i64) -> anyhow
         episode,
         name: text(next, "name").unwrap_or_default(),
         air_date: text(next, "air_date").unwrap_or_default(),
+        still: text(next, "still_path"),
+        runtime: next["runtime"].as_i64().filter(|minutes| *minutes > 0),
     }))
 }
 
 /// The day a film first comes out, as TMDB writes dates.
 pub async fn release_date(client: &reqwest::Client, key: &str, movie_id: i64) -> anyhow::Result<Option<String>> {
     Ok(text(&get(client, key, &format!("/movie/{movie_id}"), &[]).await?, "release_date"))
+}
+
+/// The facts a title page lists about a title, straight from the catalogue.
+#[derive(serde::Serialize, Clone, Default)]
+pub struct Facts {
+    /// "Returning Series", "Ended", "Released" and the like, in the catalogue's words.
+    pub status: String,
+    pub first_date: String,
+    pub last_date: String,
+    pub seasons: i64,
+    pub episodes: i64,
+    /// Minutes: a film's length, or a usual episode's.
+    pub runtime: Option<i64>,
+    pub genres: Vec<String>,
+    pub studios: Vec<String>,
+    pub networks: Vec<String>,
+    pub country: String,
+    pub language: String,
+    pub votes: i64,
+    pub next: Option<Aired>,
+}
+
+pub async fn facts(client: &reqwest::Client, key: &str, kind: &str, id: i64) -> anyhow::Result<Facts> {
+    let (endpoint, _, _, date_field) = endpoints(kind);
+    let body = get(client, key, &format!("/{endpoint}/{id}"), &[]).await?;
+    let names = |field: &str| -> Vec<String> { body[field].as_array().map(Vec::as_slice).unwrap_or(&[]).iter().filter_map(|entry| text(entry, "name")).collect() };
+    let next = &body["next_episode_to_air"];
+    Ok(Facts {
+        status: text(&body, "status").unwrap_or_default(),
+        first_date: text(&body, date_field).unwrap_or_default(),
+        last_date: text(&body, "last_air_date").unwrap_or_default(),
+        seasons: body["number_of_seasons"].as_i64().unwrap_or(0),
+        episodes: body["number_of_episodes"].as_i64().unwrap_or(0),
+        runtime: body["runtime"].as_i64().or_else(|| body["episode_run_time"][0].as_i64()).filter(|minutes| *minutes > 0),
+        genres: names("genres"),
+        studios: names("production_companies"),
+        networks: names("networks"),
+        country: body["origin_country"][0].as_str().or_else(|| body["production_countries"][0]["iso_3166_1"].as_str()).unwrap_or_default().to_string(),
+        language: text(&body, "original_language").unwrap_or_default(),
+        votes: body["vote_count"].as_i64().unwrap_or(0),
+        next: next["season_number"].as_i64().zip(next["episode_number"].as_i64()).map(|(season, episode)| Aired {
+            season,
+            episode,
+            name: text(next, "name").unwrap_or_default(),
+            air_date: text(next, "air_date").unwrap_or_default(),
+            still: text(next, "still_path"),
+            runtime: None,
+        }),
+    })
 }

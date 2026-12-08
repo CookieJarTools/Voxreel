@@ -32,6 +32,9 @@ pub struct AppState {
     scanning: AtomicBool,
     trailer_port: Option<u16>,
     suggestions: Mutex<Option<(String, Vec<Suggested>)>>,
+    /// What the catalogue says goes with a title, kept while the app runs.
+    goes_with: Mutex<HashMap<(String, i64), Vec<tmdb::Found>>>,
+    facts: Mutex<HashMap<(String, i64), (std::time::Instant, tmdb::Facts)>>,
     discover: Mutex<Option<(std::time::Instant, Vec<DiscoverRow>)>>,
     releases: Mutex<Option<(std::time::Instant, Vec<ReleaseRow>)>>,
     trailers: Mutex<std::collections::HashMap<(String, i64), Option<String>>>,
@@ -572,6 +575,68 @@ async fn similar(app: AppHandle, kind: String, tmdb_id: i64) -> Result<Vec<Disco
         .collect())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Seed {
+    kind: String,
+    tmdb_id: i64,
+}
+
+/// No more titles than this are asked about, and no more than this come back.
+const RELATED_SEEDS: usize = 24;
+const RELATED_SHOWN: usize = 60;
+
+/// Titles that go with a whole set of titles (a row on screen) and are not in
+/// the library: the ones the catalogue names for several of them come first.
+#[tauri::command]
+async fn related(app: AppHandle, seeds: Vec<Seed>) -> Result<Vec<DiscoverItem>, String> {
+    let state = app.state::<AppState>();
+    let key = with_db(&state, |conn| db::setting(conn, "tmdb_key"))?.unwrap_or_default();
+    if key.is_empty() {
+        return Ok(Vec::new());
+    }
+    let seeds: Vec<(String, i64)> = seeds.into_iter().filter(|seed| seed.tmdb_id > 0).map(|seed| (if seed.kind == "show" { "show".to_string() } else { "movie".to_string() }, seed.tmdb_id)).take(RELATED_SEEDS).collect();
+    let tasks: Vec<_> = seeds
+        .iter()
+        .cloned()
+        .map(|seed| {
+            let (app, key) = (app.clone(), key.clone());
+            tauri::async_runtime::spawn(async move {
+                let state = app.state::<AppState>();
+                if let Some(kept) = state.goes_with.lock().ok().and_then(|kept| kept.get(&seed).cloned()) {
+                    return kept;
+                }
+                let Ok(found) = tmdb::recommendations(&reqwest::Client::new(), &key, &seed.0, seed.1).await else {
+                    return Vec::new();
+                };
+                if let Ok(mut kept) = state.goes_with.lock() {
+                    kept.insert(seed, found.clone());
+                }
+                found
+            })
+        })
+        .collect();
+    let mut left_out: std::collections::HashSet<(String, i64)> = with_db(&state, db::titles)?.iter().filter_map(|t| Some((t.kind.clone(), t.tmdb_id?))).collect();
+    left_out.extend(with_db(&state, db::hidden)?);
+    left_out.extend(seeds);
+    let mut scored: HashMap<(String, i64), (f64, tmdb::Found)> = HashMap::new();
+    for task in tasks {
+        let found = task.await.unwrap_or_default();
+        let count = found.len().max(1) as f64;
+        for (place, found) in found.into_iter().enumerate() {
+            let id = (found.kind.to_string(), found.tmdb_id);
+            if left_out.contains(&id) {
+                continue;
+            }
+            let closeness = 1.0 - (1.0 - FARTHEST_SHARE) * place as f64 / count;
+            scored.entry(id).or_insert((0.0, found)).0 += closeness;
+        }
+    }
+    let mut ranked: Vec<(f64, tmdb::Found)> = scored.into_values().map(|(score, found)| (score + (found.rating - 6.5).max(-2.0) * 0.1, found)).collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Ok(ranked.into_iter().take(RELATED_SHOWN).map(|(_, found)| DiscoverItem { key: format!("tmdb:{}:{}", found.kind, found.tmdb_id), found }).collect())
+}
+
 #[derive(Serialize, Clone)]
 struct DiscoverRow {
     heading: String,
@@ -620,6 +685,15 @@ async fn discover(app: AppHandle) -> Result<Vec<DiscoverRow>, String> {
                 kind: "show",
                 items: new_series(&key, &titles, &with_db(&app.state::<AppState>(), db::online_ratings).unwrap_or_default()).await.into_iter().map(|found| DiscoverItem { key: format!("tmdb:{}:{}", found.kind, found.tmdb_id), found }).collect(),
             }];
+            // Something from years back, a different handful each time, before the charts of what is current.
+            let rated = with_db(&state, db::online_ratings).unwrap_or_default();
+            let (usual, anime_taste) = (Taste::of(&titles, &rated, false), Taste::of(&titles, &rated, true));
+            let item = |found: tmdb::Found| DiscoverItem { key: format!("tmdb:{}:{}", found.kind, found.tmdb_id), found };
+            rows.push(DiscoverRow { heading: "Older shows you might like".to_string(), kind: "show", items: older_for_taste(&key, "show", false, &usual, &rated).await.into_iter().map(item).collect() });
+            rows.push(DiscoverRow { heading: "Older films you might like".to_string(), kind: "movie", items: older_for_taste(&key, "movie", false, &usual, &rated).await.into_iter().map(item).collect() });
+            if anime_taste.known() {
+                rows.push(DiscoverRow { heading: "Older anime you might like".to_string(), kind: "anime", items: older_for_taste(&key, "show", true, &anime_taste, &rated).await.into_iter().map(item).collect() });
+            }
             for task in tasks {
                 rows.push(task.await.map_err(text)?);
             }
@@ -892,6 +966,127 @@ async fn aired_for_taste(key: &str, anime: bool, taste: &Taste, owned: &std::col
     }
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
     scored.into_iter().take(NEW_EPISODES_SHOWN).map(|(_, found)| found).collect()
+}
+
+/// A title counts as older once it first came out this long ago.
+const OLDER_THAN_DAYS: i64 = 5 * 365;
+/// Older titles must be well regarded by a fair number of people to be offered.
+const OLDER_RATING: f64 = 7.0;
+const OLDER_VOTES_SHOWS: i64 = 200;
+const OLDER_VOTES_FILMS: i64 = 500;
+/// How deep into the catalogue's list the random pages are picked from:
+/// within the favourite genres, within anime, and across everything.
+const OLDER_PAGES_LIKED: u64 = 25;
+const OLDER_PAGES_ANIME: u64 = 12;
+const OLDER_PAGES_ANY: u64 = 30;
+/// How much chance shuffles the order, next to fit (up to 2) and rating.
+const OLDER_CHANCE: f64 = 1.0;
+const OLDER_SHOWN: usize = 20;
+
+/// Small pseudo-random numbers for picking catalogue pages; nothing here needs to be unguessable.
+struct Chance(u64);
+
+impl Chance {
+    fn new() -> Self {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_nanos() as u64).unwrap_or(1);
+        Chance(nanos | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// A whole number from 1 to `most`.
+    fn page(&mut self, most: u64) -> u64 {
+        self.next() % most + 1
+    }
+
+    /// A number from 0 up to 1.
+    fn share(&mut self) -> f64 {
+        (self.next() % 10_000) as f64 / 10_000.0
+    }
+}
+
+/// The film genres that count as one series genre, for asking the film catalogue.
+fn series_genre_as_films(id: i64) -> Vec<i64> {
+    match id {
+        10759 => vec![28, 12],
+        10765 => vec![878, 14],
+        10768 => vec![10752],
+        9648 => vec![9648, 53],
+        other => vec![other],
+    }
+}
+
+/// Well-regarded titles from years back that suit this library, a different
+/// handful each time: random pages of the catalogue, best fit first with some chance mixed in.
+async fn older_for_taste(key: &str, kind: &'static str, anime: bool, taste: &Taste, rated: &[db::OnlineRating]) -> Vec<tmdb::Found> {
+    let film = kind == "movie";
+    let (path, date_field, votes) = if film { ("/discover/movie", "primary_release_date.lte", OLDER_VOTES_FILMS) } else { ("/discover/tv", "first_air_date.lte", OLDER_VOTES_SHOWS) };
+    let base = |extra: Vec<(&'static str, String)>| {
+        let mut query = vec![(date_field, day(OLDER_THAN_DAYS)), ("vote_average.gte", OLDER_RATING.to_string()), ("vote_count.gte", votes.to_string()), ("sort_by", "vote_count.desc".to_string())];
+        if !film {
+            query.push(("without_genres", "10763,10767,10764,10766".to_string()));
+        }
+        if anime {
+            query.extend([("with_genres", "16".to_string()), ("with_original_language", "ja".to_string())]);
+        }
+        query.extend(extra);
+        query
+    };
+    let mut chance = Chance::new();
+    let mut pages = |most: u64, count: usize| {
+        let mut picked = std::collections::BTreeSet::new();
+        while picked.len() < count {
+            picked.insert(chance.page(most));
+        }
+        picked
+    };
+    let mut asks: Vec<Vec<(&'static str, String)>> = Vec::new();
+    let favourites = taste.favourites(3);
+    if anime {
+        // Anime is asked for by genre already, and there is far less of it.
+        asks.extend(pages(OLDER_PAGES_ANIME, 4).into_iter().map(|page| base(vec![("page", page.to_string())])));
+    } else {
+        if !favourites.is_empty() {
+            let liked: Vec<i64> = if film { favourites.iter().flat_map(|genre| series_genre_as_films(*genre)).collect() } else { favourites };
+            let liked = liked.iter().map(i64::to_string).collect::<Vec<_>>().join("|");
+            asks.extend(pages(OLDER_PAGES_LIKED, 3).into_iter().map(|page| base(vec![("with_genres", liked.clone()), ("page", page.to_string())])));
+        }
+        asks.extend(pages(OLDER_PAGES_ANY, 2).into_iter().map(|page| base(vec![("page", page.to_string())])));
+    }
+    let tasks: Vec<_> = asks
+        .into_iter()
+        .map(|query| {
+            let key = key.to_string();
+            tauri::async_runtime::spawn(async move { tmdb::listing_detailed(&reqwest::Client::new(), &key, kind, path, &query).await.unwrap_or_default() })
+        })
+        .collect();
+    let judged: std::collections::HashSet<i64> = rated.iter().filter(|rating| rating.kind == kind).map(|rating| rating.tmdb_id).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut scored: Vec<(f64, tmdb::Found)> = Vec::new();
+    for task in tasks {
+        for listed in task.await.unwrap_or_default() {
+            // Something already rated has been seen or turned down; this row is for finds.
+            if listed.found.anime != anime || judged.contains(&listed.found.tmdb_id) || !seen.insert(listed.found.tmdb_id) {
+                continue;
+            }
+            let genres: Vec<i64> = if film { listed.genres.iter().map(|genre| film_genre_as_series(*genre)).collect() } else { listed.genres.clone() };
+            let childish = genres.contains(&KIDS) || (genres.contains(&FAMILY) && !taste.weights.contains_key(&FAMILY));
+            let cartoon = !anime && genres.contains(&ANIMATION) && !taste.weights.contains_key(&ANIMATION);
+            let known_enough = listed.language == "en" || anime || listed.votes >= votes * 3;
+            let fit = taste.fit(&genres, anime);
+            if childish || cartoon || !known_enough || (taste.known() && fit <= 0.0) {
+                continue;
+            }
+            scored.push((fit * 2.0 + (listed.found.rating - OLDER_RATING) * 0.4 + chance.share() * OLDER_CHANCE, listed.found));
+        }
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.into_iter().take(OLDER_SHOWN).map(|(_, found)| found).collect()
 }
 
 /// A series counts as new for this long after its first episode.
@@ -1285,6 +1480,40 @@ async fn missing_episodes(app: AppHandle, title_id: i64) -> Result<Vec<tmdb::Air
     Ok(missing)
 }
 
+/// What the catalogue lists about a title: status, dates, counts, who made it, what airs next.
+#[tauri::command]
+async fn title_facts(app: AppHandle, kind: String, tmdb_id: i64) -> Result<Option<tmdb::Facts>, String> {
+    let state = app.state::<AppState>();
+    let key = with_db(&state, |conn| db::setting(conn, "tmdb_key"))?.unwrap_or_default();
+    if key.is_empty() || tmdb_id <= 0 {
+        return Ok(None);
+    }
+    let kind = if kind == "show" { "show".to_string() } else { "movie".to_string() };
+    let id = (kind, tmdb_id);
+    if let Some(kept) = state.facts.lock().map_err(text)?.get(&id).filter(|(at, _)| at.elapsed() < DISCOVER_FRESH).map(|(_, facts)| facts.clone()) {
+        return Ok(Some(kept));
+    }
+    let facts = tmdb::facts(&reqwest::Client::new(), &key, &id.0, tmdb_id).await.map_err(text)?;
+    state.facts.lock().map_err(text)?.insert(id, (std::time::Instant::now(), facts.clone()));
+    Ok(Some(facts))
+}
+
+/// Every episode the catalogue lists for one season of a series, with names, dates and pictures.
+#[tauri::command]
+async fn season_guide(app: AppHandle, tmdb_id: i64, season: i64) -> Result<Vec<tmdb::Aired>, String> {
+    let state = app.state::<AppState>();
+    let key = with_db(&state, |conn| db::setting(conn, "tmdb_key"))?.unwrap_or_default();
+    if key.is_empty() || tmdb_id <= 0 {
+        return Ok(Vec::new());
+    }
+    if let Some(kept) = state.seasons.lock().map_err(text)?.get(&(tmdb_id, season)).filter(|(at, _)| at.elapsed() < DISCOVER_FRESH).map(|(_, list)| list.clone()) {
+        return Ok(kept);
+    }
+    let list = tmdb::season_episodes(&reqwest::Client::new(), &key, tmdb_id, season).await.map_err(text)?;
+    state.seasons.lock().map_err(text)?.insert((tmdb_id, season), (std::time::Instant::now(), list.clone()));
+    Ok(list)
+}
+
 /// Streaming platforms the Discover page can browse: name, TMDB network ids
 /// (for series made for it) and TMDB watch-provider id (for films on it).
 const PLATFORMS: &[(&str, &str, Option<u32>)] = &[
@@ -1644,6 +1873,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         scanning: AtomicBool::new(false),
         trailer_port: trailer::start(),
         suggestions: Mutex::new(None),
+        goes_with: Mutex::new(HashMap::new()),
+        facts: Mutex::new(HashMap::new()),
         discover: Mutex::new(None),
         releases: Mutex::new(None),
         trailers: Mutex::new(std::collections::HashMap::new()),
@@ -1784,6 +2015,9 @@ pub fn run() {
             platforms,
             platform_rows,
             similar,
+            related,
+            title_facts,
+            season_guide,
             window_action,
         ])
         .run(tauri::generate_context!())

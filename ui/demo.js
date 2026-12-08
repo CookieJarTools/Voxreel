@@ -192,6 +192,19 @@ export const demo = {
     return ONLINE.filter((t) => !t.inLibrary && t.id !== item.id && t.genre === item.genre);
   },
 
+  async related(items) {
+    const shown = new Set(items.map((item) => item.id));
+    return ONLINE.filter((t) => !t.inLibrary && !shown.has(t.id));
+  },
+
+  async titleFacts() {
+    return null;
+  },
+
+  async seasonGuide() {
+    return [];
+  },
+
   async platforms() {
     return ["Netflix", "Prime Video", "Disney+"];
   },

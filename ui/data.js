@@ -169,7 +169,6 @@ function fromOnline(found) {
     score: found.rating,
     anime: Boolean(found.anime),
     because: found.because ?? "",
-    favourite: false,
     justDownloaded: false,
   };
 }
@@ -275,6 +274,43 @@ const app = {
     const items = (await invoke("similar", { kind: backendKind(item), tmdbId: item.tmdbId })).map(fromOnline);
     for (const found of items) online.set(found.id, found);
     return items;
+  },
+
+  /** Titles that go with a whole set of titles (a row) and are not in the library, closest first. */
+  async related(items) {
+    const seeds = items.filter((item) => item.tmdbId).map((item) => ({ kind: backendKind(item), tmdbId: item.tmdbId }));
+    if (!seeds.length) return [];
+    const found = (await invoke("related", { seeds })).map(fromOnline);
+    for (const item of found) online.set(item.id, item);
+    return found;
+  },
+
+  /** What the catalogue lists about a title (status, dates, counts, who made it), or null. */
+  async titleFacts(item) {
+    if (!item.tmdbId) return null;
+    const facts = await invoke("title_facts", { kind: backendKind(item), tmdbId: item.tmdbId });
+    if (!facts) return null;
+    return {
+      status: facts.status,
+      firstDate: facts.first_date,
+      lastDate: facts.last_date,
+      seasons: facts.seasons,
+      episodes: facts.episodes,
+      minutes: facts.runtime,
+      genres: facts.genres,
+      studios: facts.studios,
+      networks: facts.networks,
+      country: facts.country,
+      votes: facts.votes,
+      next: facts.next && { season: facts.next.season, number: facts.next.episode, name: facts.next.name, airDate: facts.next.air_date },
+    };
+  },
+
+  /** Every episode the catalogue lists for one season: [{ season, number, name, airDate, still, minutes }]. */
+  async seasonGuide(item, season) {
+    if (!item.tmdbId || item.kind !== "Series") return [];
+    const listed = await invoke("season_guide", { tmdbId: item.tmdbId, season });
+    return listed.map((e) => ({ season: e.season, number: e.episode, name: e.name, airDate: e.air_date, still: image(e.still, "w300"), minutes: e.runtime }));
   },
 
   platforms: () => invoke("platforms"),

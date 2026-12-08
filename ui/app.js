@@ -243,6 +243,7 @@ function buildScreen() {
   if (name === "list")
     return gridScreen("Want to watch", [...state.known.values()].filter((t) => t.favourite), "Press Want to watch on any film or show, in your library or not, and it shows up here.");
   if (name === "discover") return discoverScreen();
+  if (name === "more") return moreScreen(state.route);
   if (name === "person") return personScreen(state.route);
   if (name === "downloads") return downloadsScreen();
   if (name === "search") return searchScreen();
@@ -619,12 +620,17 @@ function hideControl(item, holder) {
   );
 }
 
-function row(heading, items, note) {
+/**
+ * A titled strip of cards. "Show more" opens the whole row as a page with
+ * related titles under it, or goes to `more` when that names a route instead.
+ */
+function row(heading, items, note, more = null) {
   if (!items.length) return null;
+  const showMore = (more || items.some((item) => item.tmdbId) || items.length > ROW_LIMIT) && h("button", { class: "row-more", "aria-label": `Show more: ${heading}`, onclick: () => go(more ?? { name: "more", heading, items }) }, "Show more", h("i", {}));
   return h(
     "section",
     { class: "row" },
-    h("h2", { class: "row-title" }, heading, note && h("span", { class: "row-note" }, note)),
+    h("h2", { class: "row-title" }, h("span", { class: "row-name" }, heading, note && h("span", { class: "row-note" }, note)), showMore),
     stripWithArrows(items.slice(0, ROW_LIMIT).map(card)),
   );
 }
@@ -1148,6 +1154,35 @@ function gridScreen(heading, items, emptyText, discoverKinds = null) {
   return h("div", {}, page, discover);
 }
 
+/** A whole row as a page: everything that was in it, then titles that go with those. */
+const RELATED_PLACEHOLDERS = 12;
+
+function moreScreen({ heading, items }) {
+  for (const item of items) state.known.set(item.id, item);
+  const related = h("div", { class: "poster-grid" }, Array.from({ length: RELATED_PLACEHOLDERS }, () => h("div", { class: "skeleton poster-shape" })));
+  const relatedHead = h("h2", { class: "more-head" }, "Related titles", h("span", { class: "row-note" }, "Not in your library"));
+  const section = h("section", { class: "more-related" }, relatedHead, related);
+  api
+    .related(items)
+    .then((found) => {
+      if (!section.isConnected) return;
+      const shown = new Set(items.map((item) => item.id));
+      const fresh = found.filter((item) => !shown.has(item.id));
+      for (const item of fresh) state.known.set(item.id, item);
+      if (!fresh.length) return section.remove();
+      related.replaceChildren(...fresh.map((item, i) => poster(item, i, true)));
+    })
+    .catch((error) => related.replaceChildren(h("p", { class: "note" }, `Related titles could not be loaded: ${error}`)));
+  return h(
+    "div",
+    { class: "page" },
+    h("h1", { class: "page-title" }, heading),
+    h("p", { class: "page-sub" }, `${items.length} title${items.length === 1 ? "" : "s"}`),
+    h("div", { class: "poster-grid", style: "margin-top:32px" }, items.map((item, i) => poster(item, i, item.inLibrary === false))),
+    section,
+  );
+}
+
 /* ---------- Home ---------- */
 
 function featuredTitles(library) {
@@ -1249,9 +1284,9 @@ function homeScreen() {
       onlineHolder,
       row("Just downloaded", library.filter((t) => t.justDownloaded)),
       row("Trending in your library", trending),
-      row("Series", library.filter((t) => t.kind === "Series")),
-      row("Films", library.filter((t) => t.kind === "Film")),
-      row("Anime", library.filter((t) => t.anime)),
+      row("Series", library.filter((t) => t.kind === "Series"), "", { name: "shows" }),
+      row("Films", library.filter((t) => t.kind === "Film"), "", { name: "films" }),
+      row("Anime", library.filter((t) => t.anime), "", { name: "anime" }),
       discoverHolder,
     ),
   );
@@ -1291,9 +1326,10 @@ function matchesSearch(item) {
 
 function searchScreen() {
   const search = state.search;
-  const input = h("input", { id: "search-input", type: "search", placeholder: "Titles or genres", autocomplete: "off", spellcheck: "false" });
+  // The box in the top bar is the search box; this page is what it found.
+  const input = $("top-search");
+  const clear = $("top-search-clear");
   input.value = search.query;
-  const clear = h("button", { class: "icon-btn", "aria-label": "Clear search", onclick: () => setQuery("") }, icon("close"));
   const chips = h("div", { class: "chips", role: "group", "aria-label": "Filter results" });
   const results = h("div", { id: "search-results" });
 
@@ -1337,18 +1373,17 @@ function searchScreen() {
       });
   }
 
-  input.addEventListener("input", () => { search.query = input.value; runSearch(); });
-  input.addEventListener("keydown", (event) => { if (event.key === "Enter") rememberSearch(search.query); });
+  search.onType = runSearch;
+  search.setQuery = setQuery;
+  state.cleanup.push(() => { search.onType = null; search.setQuery = null; });
   drawChips();
   runSearch();
-  queueMicrotask(() => input.focus());
 
   return h(
     "div",
     { class: "page" },
     h("h1", { class: "page-title" }, "Search"),
-    h("label", { class: "page-sub", for: "search-input", style: "display:block" }, "Find something in your library, or look for it online."),
-    h("div", { class: "search-box" }, icon("search"), input, clear),
+    h("p", { class: "page-sub", style: "margin-bottom:24px" }, "Type in the box at the top to find something in your library, or look for it online."),
     chips,
     results,
   );
@@ -1678,80 +1713,232 @@ async function notInterested(item) {
   back();
 }
 
-function episodeRow(item, detail, episode, index) {
-  const playable = item.inLibrary;
+const EP_VIEW_KEY = "voxreel.episodeView";
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "2026-12-12" as "Dec 12, 2026"; empty when there is no date. */
+function shortDate(date) {
+  const [year, month, day] = (date ?? "").split("-").map(Number);
+  return year && month && day ? `${MONTHS[month - 1]} ${day}, ${year}` : "";
+}
+
+function today() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+/** How long until a day, in words: "today", "tomorrow", "in 4 days". */
+function untilDay(date) {
+  const days = Math.round((new Date(`${date}T00:00:00`) - new Date(`${today()}T00:00:00`)) / 86_400_000);
+  if (!(days >= 0)) return "";
+  return days === 0 ? "today" : days === 1 ? "tomorrow" : `in ${days} days`;
+}
+
+/** A library episode whose name is only its number takes the catalogue's name. */
+function episodeName(mine, listed) {
+  const plain = !mine?.name || /^Episode \d+$/.test(mine.name);
+  return (plain ? listed?.name : mine.name) || mine?.name || `Episode ${listed?.number ?? ""}`.trim();
+}
+
+/**
+ * One season as the page shows it: what the library has, laid over what the
+ * catalogue lists, so episodes that are missing or still to come show too.
+ */
+function seasonRows(mine, listed, inLibrary) {
+  const now = today();
+  const taken = new Set();
+  const rows = listed.map((guide) => {
+    const have = mine.find((e) => e.number === guide.number);
+    if (have) {
+      taken.add(have);
+      return { ...have, name: episodeName(have, guide), airDate: guide.airDate, still: guide.still, state: "have" };
+    }
+    const out = guide.airDate && guide.airDate <= now;
+    return { ...guide, name: guide.name || `Episode ${guide.number}`, state: out ? "missing" : "coming" };
+  });
+  rows.push(...mine.filter((e) => !taken.has(e)).map((e) => ({ ...e, state: "have" })));
+  // Without the catalogue, a title outside the library has nothing to list.
+  return rows.filter((row) => inLibrary || row.state !== "have").sort((a, b) => (a.number ?? 1e9) - (b.number ?? 1e9));
+}
+
+function episodeThumb(item, row) {
   return h(
-    "li",
-    { class: `episode-row stagger${playable ? "" : " dim"}`, style: `--i:${index}` },
-    h(
-      "button",
-      { class: "episode", disabled: !playable, onclick: () => playTitle(item, detail, episode) },
-      h("span", { class: "ep-num" }, episode.number != null ? String(episode.number) : "·"),
-      h("span", { class: "ep-thumb" }, art(item, "wide"), progressBar(episode.progress), episode.watched && h("i", { class: "progress" }, h("i", { style: "width:100%" }))),
-      h("span", { class: "ep-info" }, h("span", { class: "ep-name" }, episode.name), h("div", { class: "ep-runtime" }, [episode.runtime, episode.watched ? "Watched" : null].filter(Boolean).join(" · "))),
-    ),
-    isApp && h("button", { class: "ep-mark", onclick: () => markWatched(episode) }, episode.watched ? "Mark unwatched" : "Mark watched"),
+    "span",
+    { class: "ep-thumb" },
+    row.still ? h("img", { src: row.still, alt: "", loading: "lazy" }) : art(item, "wide"),
+    row.state === "have" && h("span", { class: "ep-play", "aria-hidden": "true" }, icon("play")),
+    row.state === "have" && progressBar(row.progress),
+    row.watched && h("i", { class: "progress" }, h("i", { style: "width:100%" })),
   );
 }
 
-/** An episode that has been broadcast but is not in the library, with a way to go and get it. */
-function missingRow(item, episode, index) {
-  const busy = Boolean(downloadOf(item));
-  return h(
-    "li",
-    { class: "episode-row missing stagger", style: `--i:${index}` },
-    h(
-      "div",
-      { class: "episode" },
-      h("span", { class: "ep-num" }, String(episode.number)),
-      h("span", { class: "ep-thumb ep-gap", "aria-hidden": "true" }, icon("download")),
-      h("span", { class: "ep-info" }, h("span", { class: "ep-name" }, episode.name), h("div", { class: "ep-runtime" }, "Not in your library")),
-    ),
-    isApp &&
-      h(
-        "button",
-        { class: "btn small glass", onclick: () => openSources(item, { season: episode.season, episode: episode.number }) },
-        icon("download"),
-        busy ? "Add to queue" : "Find sources",
-      ),
-  );
-}
-
-const missingCache = new Map();
-
-function episodesSection(item, detail) {
-  let missing = missingCache.get(item.id) ?? [];
-  const seasons = [...new Set(detail.episodes.map((e) => e.season))].sort((a, b) => (a === 0) - (b === 0) || a - b);
-  let active = state.route.season ?? nextUp(detail.episodes)?.season ?? seasons[0];
-  const chips = h("div", { class: "chips", role: "group", "aria-label": "Season" });
-  const list = h("ul", { class: "episodes" });
-
-  function draw() {
-    chips.replaceChildren(
-      ...seasons.map((season) =>
-        h("button", { class: "chip", "aria-pressed": String(season === active), onclick: () => { active = season; state.route.season = season; draw(); } }, season === 0 ? "Specials" : `Season ${season}`),
-      ),
+function episodeEntry(item, detail, row, upNext) {
+  const facts = [shortDate(row.airDate), row.runtime || (row.minutes ? `${row.minutes} min` : ""), row.watched ? "Watched" : ""].filter(Boolean).join(" · ");
+  const label = h("span", { class: "ep-label" }, row.number != null ? `EP ${row.number}` : "Extra");
+  const info = h("span", { class: "ep-info" }, label, h("span", { class: "ep-name" }, row.name), h("span", { class: "ep-facts" }, row.state === "coming" ? (row.airDate ? `Airs ${shortDate(row.airDate)}` : "Not out yet") : row.state === "missing" ? [shortDate(row.airDate), "Not in your library"].filter(Boolean).join(" · ") : facts));
+  if (row.state === "have")
+    return h(
+      "li",
+      { class: `ep-entry${upNext ? " next" : ""}${row.watched ? " seen" : ""}` },
+      h("button", { class: "ep-open", onclick: () => playTitle(item, detail, row) }, episodeThumb(item, row), info),
+      isApp && h("button", { class: "ep-tick", "aria-label": row.watched ? `Mark episode ${row.number ?? ""} unwatched` : `Mark episode ${row.number ?? ""} watched`, title: row.watched ? "Mark unwatched" : "Mark watched", "aria-pressed": String(Boolean(row.watched)), onclick: () => markWatched(row) }, icon("check")),
     );
-    // Shown even for a single season, so a lone season 4 does not read as season 1.
-    chips.hidden = seasons.length === 0 || seasons.every((season) => season == null);
-    const rows = [...detail.episodes, ...missing].filter((e) => e.season === active).sort((a, b) => (a.number ?? 1e9) - (b.number ?? 1e9));
-    list.replaceChildren(...rows.map((e, i) => (e.missing ? missingRow(item, e, i) : episodeRow(item, detail, e, i))));
+  const findable = row.state === "missing" && isApp;
+  return h(
+    "li",
+    { class: `ep-entry ${row.state}` },
+    h(findable ? "button" : "div", { class: "ep-open", ...(findable ? { onclick: () => openSources(item, { season: row.season, episode: row.number }), title: "Find sources for this episode" } : {}) }, episodeThumb(item, row), info),
+    findable && h("span", { class: "ep-get", "aria-hidden": "true" }, icon("download")),
+  );
+}
+
+/** The same season as numbered squares, for long seasons. */
+function episodeSquare(item, detail, row, upNext) {
+  const act = row.state === "have" ? () => playTitle(item, detail, row) : row.state === "missing" && isApp ? () => openSources(item, { season: row.season, episode: row.number }) : null;
+  const what = row.state === "have" ? (row.watched ? "watched" : "in your library") : row.state === "missing" ? "not in your library" : "not out yet";
+  return h("button", { class: `ep-square ${row.state}${row.watched ? " seen" : ""}${upNext ? " next" : ""}`, disabled: !act, title: `${row.name} · ${what}`, "aria-label": `Episode ${row.number ?? ""}: ${row.name}, ${what}`, onclick: act }, row.number != null ? String(row.number) : "·");
+}
+
+function episodesPanel(item, detail, factsReady) {
+  const mine = detail?.episodes ?? [];
+  const waiting = item.inLibrary && !detail;
+  const guides = new Map();
+  let seasons = [...new Set(mine.map((e) => e.season))].sort((a, b) => (a === 0) - (b === 0) || a - b);
+  let active = state.route.season ?? nextUp(mine)?.season ?? seasons[0] ?? 1;
+  let wanted = "";
+  let view = localStorage.getItem(EP_VIEW_KEY) === "grid" ? "grid" : "list";
+  const upNext = nextUp(mine);
+
+  const count = h("span", { class: "ep-count-tag" });
+  const seasonLabel = (season) => (season === 0 ? "Specials" : `Season ${season}`);
+  const picker = dropdown({ label: "Season", options: [{ value: String(active), label: seasonLabel(active) }], value: String(active), onChange: (value) => { active = Number(value); state.route.season = active; load(); } });
+  const filter = h("input", { class: "ep-filter", type: "search", placeholder: "Episode number or name", "aria-label": "Find an episode", autocomplete: "off", spellcheck: "false", oninput: () => { wanted = filter.value.trim().toLowerCase(); draw(); } });
+  const viewButton = (name, label, glyph) => h("button", { class: "ep-view", "aria-label": label, title: label, "aria-pressed": String(view === name), onclick: () => { view = name; localStorage.setItem(EP_VIEW_KEY, name); draw(); } }, icon(glyph));
+  const views = h("div", { class: "ep-views", role: "group", "aria-label": "How to list episodes" });
+  const body = h("div", { class: "ep-body" });
+  const foot = h("div", { class: "ep-next", hidden: true });
+
+  function setSeasons() {
+    picker.setOptions(seasons.map((season) => ({ value: String(season), label: seasonLabel(season) })));
+    picker.hidden = seasons.length < 2 && (seasons[0] ?? 1) === 1 && item.kind !== "Series";
   }
 
-  draw();
-  // Gaps are filled in once TMDB has listed the seasons.
-  api.missingEpisodes(item).then((found) => {
-    const changed = JSON.stringify(found) !== JSON.stringify(missing);
-    missingCache.set(item.id, found);
-    missing = found;
-    if (changed) draw();
-  }).catch(() => {});
-  return h("section", {}, h("h2", { class: "section-title" }, "Episodes"), chips, list);
+  function draw() {
+    views.replaceChildren(viewButton("list", "Show as a list", "rows"), viewButton("grid", "Show as numbers", "grid"));
+    if (waiting || !guides.has(active)) {
+      body.replaceChildren(h("div", { class: "ep-list" }, Array.from({ length: 4 }, () => h("div", { class: "skeleton ep-shape" }))));
+      return;
+    }
+    const all = seasonRows(mine.filter((e) => e.season === active), guides.get(active), item.inLibrary);
+    const rows = wanted ? all.filter((row) => String(row.number ?? "") === wanted || row.name.toLowerCase().includes(wanted)) : all;
+    count.textContent = String(all.length);
+    if (!rows.length) {
+      body.replaceChildren(h("p", { class: "ep-none" }, all.length ? "No episode matches that." : "No episodes are listed for this season yet."));
+      return;
+    }
+    body.replaceChildren(
+      view === "grid"
+        ? h("div", { class: "ep-squares" }, rows.map((row) => episodeSquare(item, detail, row, row.id != null && row.id === upNext?.id)))
+        : h("ul", { class: "ep-list" }, rows.map((row) => episodeEntry(item, detail, row, row.id != null && row.id === upNext?.id))),
+    );
+    body.querySelector(".next")?.scrollIntoView({ block: "nearest" });
+  }
+
+  function load() {
+    draw();
+    if (guides.has(active)) return;
+    const season = active;
+    api
+      .seasonGuide(item, season)
+      .catch(() => [])
+      .then((listed) => {
+        guides.set(season, listed);
+        if (season === active && body.isConnected) draw();
+      });
+  }
+
+  setSeasons();
+  // Seasons the library does not have, and what airs next, come from the catalogue.
+  factsReady.then((facts) => {
+    if (!facts) return;
+    if (item.kind === "Series" && facts.seasons > 0) {
+      seasons = [...new Set([...seasons, ...Array.from({ length: facts.seasons }, (_, i) => i + 1)])].sort((a, b) => (a === 0) - (b === 0) || a - b);
+      setSeasons();
+    }
+    const soon = facts.next?.airDate && untilDay(facts.next.airDate);
+    if (soon) {
+      foot.hidden = false;
+      foot.replaceChildren(h("span", { class: "ep-next-dot", "aria-hidden": "true" }), h("span", {}, h("strong", {}, `${facts.next.season > 1 ? `Season ${facts.next.season} episode` : "Episode"} ${facts.next.number} ${soon}`), h("span", { class: "ep-next-date" }, shortDate(facts.next.airDate))));
+    }
+  });
+  queueMicrotask(load);
+
+  return h(
+    "aside",
+    { class: "ep-panel", "aria-label": "Episodes" },
+    h("div", { class: "ep-head" }, h("h2", { class: "label-head" }, "Episodes", count), picker),
+    h("div", { class: "ep-tools" }, h("label", { class: "ep-find" }, icon("search"), filter), views),
+    body,
+    foot,
+  );
+}
+
+const STATUS_WORDS = { "Returning Series": "Still running", Ended: "Ended", Canceled: "Cancelled", "In Production": "In production", Planned: "Planned", Released: "Released", "Post Production": "Finishing production", Rumored: "Rumoured", Pilot: "Pilot only" };
+const FACT_NAMES_SHOWN = 2;
+
+function fact(label, value) {
+  return value ? h("div", { class: "fact" }, h("dt", {}, label), h("dd", {}, String(value))) : null;
+}
+
+/** The poster and the labelled facts about a title; the catalogue's facts fill in when they arrive. */
+function detailsBlock(item, factsReady) {
+  const facts = h("dl", { class: "facts" });
+  const votes = h("span", { class: "details-votes" });
+  const draw = (known) => {
+    const aired = known && (item.kind === "Series" ? [shortDate(known.firstDate), known.status === "Ended" || known.status === "Canceled" ? shortDate(known.lastDate) : ""].filter(Boolean).join(" to ") : shortDate(known.firstDate));
+    const genres = (known?.genres?.length ? known.genres : item.genres?.length ? item.genres : [item.genre]).filter(Boolean).join(", ");
+    facts.replaceChildren(
+      ...[
+        fact("Type", item.anime ? (item.kind === "Series" ? "Anime series" : "Anime film") : item.kind),
+        fact("Status", known ? STATUS_WORDS[known.status] ?? known.status : item.coming ? "Not released yet" : ""),
+        item.kind === "Series" && fact("Seasons", known?.seasons || ""),
+        item.kind === "Series" && fact("Episodes", known?.episodes || ""),
+        fact(item.kind === "Series" ? "Aired" : "Released", aired || item.year),
+        fact(item.kind === "Series" ? "Episode length" : "Length", known?.minutes ? `${known.minutes} min` : item.kind === "Film" ? item.length : ""),
+        fact("Genres", genres),
+        fact(item.kind === "Series" ? "Network" : "", item.kind === "Series" ? known?.networks.slice(0, FACT_NAMES_SHOWN).join(", ") : ""),
+        fact("Studio", known?.studios.slice(0, FACT_NAMES_SHOWN).join(", ")),
+        fact("Country", known?.country),
+        fact("In your library", item.inLibrary ? (item.kind === "Series" ? item.length : "Yes") : ""),
+      ].filter(Boolean),
+    );
+    votes.textContent = known?.votes ? `from ${known.votes.toLocaleString()} ratings` : "";
+  };
+  draw(null);
+  factsReady.then((known) => known && facts.isConnected && draw(known));
+  return h(
+    "section",
+    { class: "details", "aria-label": "Details" },
+    h("h2", { class: "label-head" }, "Details"),
+    h(
+      "div",
+      { class: "details-main" },
+      h("div", { class: "details-poster art-holder" }, art(item, "poster")),
+      h(
+        "div",
+        { class: "details-info" },
+        h("h3", { class: "details-title" }, item.title),
+        h("div", { class: "details-sub" }, h("span", { class: "type-tag" }, item.kind === "Series" ? "TV" : "Film"), item.rating && h("span", { class: "details-score" }, icon("star"), item.rating), votes, statusBadge(item)),
+        facts,
+      ),
+    ),
+  );
 }
 
 function detailView(item, detail) {
   const similar = similarTo(item, state.titles);
-  const showEpisodes = detail && (item.kind === "Series" || detail.episodes.length > 1);
+  const showEpisodes = item.kind === "Series" || (detail?.episodes.length ?? 0) > 1;
+  const factsReady = api.titleFacts(item).catch(() => null);
   return h(
     "div",
     {},
@@ -1779,7 +1966,7 @@ function detailView(item, detail) {
     h(
       "div",
       { class: "detail-body" },
-      showEpisodes && episodesSection(item, detail),
+      h("div", { class: `title-grid${showEpisodes ? "" : " solo"}` }, detailsBlock(item, factsReady), showEpisodes && episodesPanel(item, detail, factsReady)),
       similar.length > 0 && h("div", { class: "more-like" }, row("More like this", similar, "In your library")),
       collectionSection(item),
       castSection(item),
@@ -2359,18 +2546,37 @@ function onKey(event) {
   else if (event.altKey && event.key === "ArrowRight" && !typing) mouseNav("forward");
   else if (event.key === "/" && !typing) {
     event.preventDefault();
-    go({ name: "search" });
+    $("top-search").focus();
+    $("top-search").select();
   }
 }
 
 function wireChrome() {
   document.querySelector(".logo-mark").append(icon("play"));
-  setIcon($("open-search"), "search");
+  setIcon($("top-search-clear"), "close");
   setIcon($("open-settings"), "gear");
   $("open-settings").hidden = !isApp;
   for (const slot of document.querySelectorAll("[data-icon]")) slot.append(icon(slot.dataset.icon));
   for (const link of document.querySelectorAll("[data-route]")) link.addEventListener("click", () => go({ name: link.dataset.route }));
-  $("open-search").addEventListener("click", () => go({ name: "search" }));
+  const box = $("top-search");
+  const typed = () => {
+    state.search.query = box.value;
+    $("top-search-clear").hidden = !box.value;
+    if (state.route.name !== "search") go({ name: "search" });
+    else state.search.onType?.();
+  };
+  box.addEventListener("input", typed);
+  box.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      rememberSearch(box.value);
+      if (state.route.name !== "search") go({ name: "search" });
+    } else if (event.key === "Escape") box.blur();
+  });
+  $("top-search-clear").addEventListener("click", () => {
+    box.value = "";
+    box.focus();
+    typed();
+  });
   $("open-settings").addEventListener("click", () => go({ name: "settings" }));
   document.querySelector("[data-close-panel]").addEventListener("click", closePanel);
   document.addEventListener("keydown", onKey);

@@ -29,10 +29,16 @@
       <button class="nav-link" data-route="anime">Anime</button>
       <button class="nav-link" data-route="list">Want to watch</button>
     </nav>
+    <label class="top-search" for="top-search">
+      <span class="top-search-icon" data-icon="search"></span>
+      <span class="visually-hidden">Search films and shows</span>
+      <input id="top-search" type="search" placeholder="Search films and shows" autocomplete="off" spellcheck="false">
+      <kbd class="top-search-key" aria-hidden="true">/</kbd>
+      <button id="top-search-clear" class="top-search-clear" type="button" aria-label="Clear search" hidden></button>
+    </label>
     <div class="topbar-right">
       <button id="vpn-pill" class="vpn-pill" hidden></button>
       <button id="dl-pill" class="dl-pill" hidden><span class="pulse"></span><span id="dl-count"></span></button>
-      <button id="open-search" class="icon-btn" aria-label="Search" title="Search (/)"></button>
       <button id="open-settings" class="icon-btn" aria-label="Settings" title="Settings" hidden></button>
     </div>
   </header>
